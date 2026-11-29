@@ -47,6 +47,7 @@ export interface ObservationCreateRequest {
   media_ids: UUID[]
   observations: DraftObservation[]
   confirmed: boolean
+  client_token: UUID
 }
 
 export interface CreatedObservation {
@@ -94,6 +95,7 @@ export interface ObservationSessionInfo {
 }
 
 export interface ObservationDetail extends ObservationSummary {
+  version: number
   behavior: string | null
   raw_note: string
   confidence: number | null
@@ -116,6 +118,7 @@ export interface ObservationListQuery {
 }
 
 export interface ObservationUpdateRequest {
+  version: number
   place?: string | null
   obs_date?: ISODate | null
   time_of_day?: string | null

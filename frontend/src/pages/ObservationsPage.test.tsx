@@ -2,7 +2,7 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ApiClient } from '../api/client.ts'
+import { ApiError, type ApiClient } from '../api/client.ts'
 import type { ObservationDetail, ObservationSummary } from '../api/types.ts'
 import { ObservationsPage } from './ObservationsPage.tsx'
 
@@ -38,6 +38,7 @@ const summary2: ObservationSummary = {
 function detailFrom(summary: ObservationSummary): ObservationDetail {
   return {
     ...summary,
+    version: 1,
     behavior: '贴水飞行',
     raw_note: `原文：${summary.species_label}`,
     confidence: 0.92,
@@ -311,6 +312,39 @@ describe('ObservationsPage', () => {
       }),
     )
     expect(client.listObservations).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps stale edits on conflict and uses the new version after refresh', async () => {
+    const user = userEvent.setup()
+    const original = { ...detailFrom(summary1), version: 1 }
+    const latest = { ...original, place: '另一窗口的地点', version: 2 }
+    const getObservation = vi.fn().mockResolvedValueOnce(original).mockResolvedValue(latest)
+    const updateObservation = vi.fn()
+      .mockRejectedValueOnce(new ApiError(409, 'stale version'))
+      .mockResolvedValueOnce({ ...latest, version: 3 })
+    renderPage(makeClient({ getObservation, updateObservation }))
+    await user.click(await screen.findByRole('button', { name: '编辑记录' }))
+
+    const dialog = screen.getByRole('dialog', { name: '编辑观察记录' })
+    const place = within(dialog).getByLabelText<HTMLInputElement>('地点')
+    await user.clear(place)
+    await user.type(place, '未保存地点')
+    const save = within(dialog).getByRole<HTMLButtonElement>('button', { name: '保存修改' })
+    await user.click(save)
+    await within(dialog).findByText('记录已更新，请刷新')
+    expect(place.value).toBe('未保存地点')
+    expect(save.disabled).toBe(true)
+    expect(updateObservation).toHaveBeenCalledExactlyOnceWith(observationId1, expect.objectContaining({ version: 1 }))
+
+    await user.click(within(dialog).getByRole('button', { name: '刷新记录' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑观察记录' })).toBeNull())
+    expect(getObservation).toHaveBeenCalledTimes(2)
+    await user.click(await screen.findByRole('button', { name: '编辑记录' }))
+    const freshDialog = screen.getByRole('dialog', { name: '编辑观察记录' })
+    expect(within(freshDialog).getByLabelText<HTMLInputElement>('地点').value).toBe(latest.place)
+    await user.click(within(freshDialog).getByRole('button', { name: '保存修改' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑观察记录' })).toBeNull())
+    expect(updateObservation).toHaveBeenLastCalledWith(observationId1, expect.objectContaining({ version: 2 }))
   })
 
   it('requires delete confirmation, retries failure, and blocks duplicate pending deletes', async () => {

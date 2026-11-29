@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from ..schemas import (
+    BatchWriteResult,
     DraftObservation,
     Observation,
     PhotoMetadataInput,
@@ -297,27 +298,43 @@ class SessionRepository:
     def __init__(self, session: Session) -> None:
         self._session = session
 
-    def create(
+    def create_or_get(
         self,
         *,
         session_id: uuid.UUID,
         created_at: datetime,
         raw_text: str,
         user_id: uuid.UUID | None,
-    ) -> SessionRow:
-        row = SessionRow(
-            id=session_id,
-            created_at=created_at,
-            raw_text=raw_text,
-            status="processing",
-            user_id=user_id,
+        client_token: uuid.UUID | None,
+        confirmation_hash: str | None,
+    ) -> tuple[SessionRow, bool]:
+        statement = (
+            insert(SessionRow)
+            .values(
+                id=session_id,
+                created_at=created_at,
+                raw_text=raw_text,
+                status="processing",
+                user_id=user_id,
+                client_token=client_token,
+                confirmation_hash=confirmation_hash,
+            )
+            .on_conflict_do_nothing(index_elements=[SessionRow.client_token])
+            .returning(SessionRow)
         )
-        self._session.add(row)
-        self._session.flush()
-        return row
+        created = self._session.scalars(statement).one_or_none()
+        if created is not None:
+            return created, True
+        # PostgreSQL waits for the competing transaction before resolving the insert.
+        existing = self._session.scalars(
+            select(SessionRow).where(SessionRow.client_token == client_token)
+        ).one()
+        return existing, False
 
-    def set_status(self, row: SessionRow, status: str) -> None:
+    def finish(self, row: SessionRow, status: str, result: BatchWriteResult) -> None:
         row.status = status
+        if row.client_token is not None:
+            row.confirmation_result = result.model_dump(mode="json")
         self._session.flush()
 
     def get_by_id(self, session_id: uuid.UUID) -> SessionRow | None:
@@ -417,6 +434,7 @@ class PhotoRepository:
         rows = self._session.scalars(
             select(PhotoRow)
             .where(PhotoRow.id.in_(photo_ids))
+            .order_by(PhotoRow.id)
             .with_for_update()
         ).all()
         return {row.id: row for row in rows}

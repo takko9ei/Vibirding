@@ -7,6 +7,7 @@ import socket
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
@@ -53,6 +54,59 @@ _RESULTS: list[tuple[str, bool, str]] = []
 
 def check(name: str, passed: bool, detail: str = "") -> None:
     _RESULTS.append((name, bool(passed), detail))
+
+
+def check_write_retries(client, session_factory, draft):
+    path = "/api/observations"
+    before = business_counts(session_factory)
+    request = {
+        "text": "确认重试验收", "media_ids": [], "confirmed": True,
+        "observations": [{**draft, "photo_ids": []}], "client_token": str(uuid4()),
+    }
+    first = client.post(path, json=request)
+    replay = client.post(path, json=request)
+    check("响应丢失后同令牌重试返回原结果，仅新增一条观测和一个批次",
+          first.status_code == replay.status_code == 201 and first.json() == replay.json()
+          and business_counts(session_factory) == (before[0] + 1, before[1] + 1, before[2]),
+          first.text)
+    different = {**request, "client_token": str(uuid4())}
+    second = client.post(path, json=different)
+    check("相同内容使用新令牌可正常再次记录",
+          second.status_code == 201 and second.json().get("session_id") != first.json().get("session_id")
+          and business_counts(session_factory) == (before[0] + 2, before[1] + 2, before[2]))
+    mismatch = client.post(path, json={**request, "text": "不同内容"})
+    check("同令牌不同载荷返回 409 且无新增",
+          mismatch.status_code == 409
+          and business_counts(session_factory) == (before[0] + 2, before[1] + 2, before[2]))
+
+    concurrent_request = {**request, "client_token": str(uuid4())}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(client.post, path, json=concurrent_request) for _ in range(2)]
+        concurrent_a, concurrent_b = (future.result() for future in futures)
+    check("并发提交同令牌只创建一个批次",
+          concurrent_a.status_code == concurrent_b.status_code == 201
+          and concurrent_a.json() == concurrent_b.json()
+          and business_counts(session_factory) == (before[0] + 3, before[1] + 3, before[2]))
+    partial_request = {
+        **request, "client_token": str(uuid4()),
+        "observations": [request["observations"][0], {
+            **request["observations"][0], "client_draft_id": "invalid-species", "species_id": str(uuid4()),
+        }],
+    }
+    partial = client.post(path, json=partial_request)
+    partial_retry = client.post(path, json=partial_request)
+    check("部分成功重放保留原成功项和失败原因",
+          partial.status_code == partial_retry.status_code == 201
+          and partial.json() == partial_retry.json()
+          and len(partial.json()["created"]) == len(partial.json()["failed"]) == 1
+          and business_counts(session_factory) == (before[0] + 4, before[1] + 4, before[2]))
+    rollback_request = {**request, "client_token": str(uuid4())}
+    rejected = client.post(path, json={**rollback_request, "media_ids": [str(uuid4())]})
+    check("失败事务不占用确认令牌",
+          rejected.status_code == 404
+          and business_counts(session_factory) == (before[0] + 4, before[1] + 4, before[2])
+          and client.post(path, json=rollback_request).status_code == 201
+          and business_counts(session_factory) == (before[0] + 5, before[1] + 5, before[2]))
 
 
 def business_counts(session_factory) -> tuple[int, int, int]:
@@ -261,6 +315,12 @@ with TemporaryDirectory(prefix="vibirding-api-acceptance-") as temp_dir:
                 actual_schemas = set(openapi["components"]["schemas"])
                 check("OpenAPI 包含全部关键公开 schema", expected_schemas <= actual_schemas)
                 check("OpenAPI 声明确认写入 201 与删除 204", "201" in openapi["paths"]["/api/observations"]["post"]["responses"] and "204" in openapi["paths"]["/api/observations/{observation_id}"]["delete"]["responses"])
+                api_schemas = openapi["components"]["schemas"]
+                check("OpenAPI 描述确认令牌、必填编辑版本与 409",
+                      "client_token" in api_schemas["ObservationCreateRequest"]["properties"]
+                      and "version" in api_schemas["ObservationUpdateRequest"]["required"]
+                      and "version" in api_schemas["ObservationDetail"]["required"]
+                      and "409" in openapi["paths"]["/api/observations/{observation_id}"]["patch"]["responses"])
 
                 uploads = []
                 for filename, content in [
@@ -304,6 +364,7 @@ with TemporaryDirectory(prefix="vibirding-api-acceptance-") as temp_dir:
                     "media_ids": parse_request["media_ids"],
                     "observations": drafts,
                     "confirmed": False,
+                    "client_token": str(uuid4()),
                 }
                 unconfirmed = client.post("/api/observations", json=confirmation)
                 check("未确认写入返回 400", unconfirmed.status_code == 400)
@@ -339,6 +400,7 @@ with TemporaryDirectory(prefix="vibirding-api-acceptance-") as temp_dir:
                 patched = client.patch(
                     f"/api/observations/{grey_observation_id}",
                     json={
+                        "version": grey_detail.json()["version"],
                         "place": "葛西临海公园",
                         "count": 5,
                         "species_id": species_items[0]["species_id"],
@@ -347,6 +409,16 @@ with TemporaryDirectory(prefix="vibirding-api-acceptance-") as temp_dir:
                 patched_detail = patched.json()
                 check("PATCH 返回更新后的完整详情", patched.status_code == 200 and patched_detail["place"] == "葛西临海公园" and patched_detail["count"] == 5 and patched_detail["species_label"] == "灰喜鹊")
                 check("编辑保持照片和 session 关系", patched_detail["photos"][0]["media_id"] == uploads[0]["media_id"] and patched_detail["session"]["session_id"] == write_result["session_id"])
+                stale_patch = client.patch(
+                    f"/api/observations/{grey_observation_id}",
+                    json={"version": grey_detail.json().get("version", 1), "count": 99},
+                )
+                check("新记录版本为 1，首次编辑递增到 2",
+                      grey_detail.json().get("version") == 1 and patched_detail.get("version") == 2)
+                check("陈旧编辑版本返回 409 并保留前一编辑",
+                      stale_patch.status_code == 409 and stale_patch.json().get("detail") == "记录已更新，请刷新"
+                      and client.get(f"/api/observations/{grey_observation_id}").json() == patched_detail,
+                      stale_patch.text)
 
                 deleted = client.delete(
                     f"/api/observations/{grey_observation_id}"
@@ -380,6 +452,11 @@ with TemporaryDirectory(prefix="vibirding-api-acceptance-") as temp_dir:
                     check("删除后 session 审计仍为 completed", session_row.status == "completed" and session_row.raw_text == parse_request["text"])
                 check("删除 observation 后两个媒体仍可读取", all(client.get(item["url"]).content in {jpeg_grey, jpeg_cormorant} for item in uploads))
                 check("完整链路最终业务数量正确", business_counts(session_factory) == (1, 1, 2))
+                retained_result = client.post("/api/observations", json=confirmation)
+                check("编辑删除后仍能重放带照片的原确认结果",
+                      retained_result.status_code == 201 and retained_result.json() == write_result
+                      and business_counts(session_factory) == (1, 1, 2))
+                check_write_retries(client, session_factory, drafts[0])
         finally:
             server.should_exit = True
             thread.join(timeout=10)

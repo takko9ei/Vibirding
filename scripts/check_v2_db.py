@@ -28,13 +28,14 @@ from vibirding.db.session import build_engine  # noqa: E402
 EXPECTED_COLUMNS = {
     "id", "sequence_no", "timestamp", "place", "obs_date", "time_of_day",
     "species", "count", "behavior", "raw_note", "confidence", "source",
-    "flags", "user_id", "species_id", "session_id",
+    "flags", "user_id", "species_id", "session_id", "version",
 }
 EXPECTED_SPECIES_COLUMNS = {
     "id", "canonical_chinese_name", "scientific_name", "taxonomy_source",
     "taxonomy_key", "aliases",
 }
-EXPECTED_SESSION_COLUMNS = {"id", "created_at", "raw_text", "status", "user_id"}
+CONFIRMATION_COLUMNS = {"client_token", "confirmation_hash", "confirmation_result"}
+EXPECTED_SESSION_COLUMNS = {"id", "created_at", "raw_text", "status", "user_id"} | CONFIRMATION_COLUMNS
 EXPECTED_PHOTO_COLUMNS = {
     "id", "content_hash", "storage_path", "original_filename", "mime_type",
     "size_bytes", "species_label", "scientific_name", "confidence",
@@ -70,9 +71,19 @@ def main() -> int:
         isolated_url = _schema_url(database_url, schema)
         os.environ["DATABASE_URL"] = isolated_url
         alembic_config = Config(str(ROOT / "alembic.ini"))
-        command.upgrade(alembic_config, "head")
-
         test_engine = build_engine(isolated_url)
+        command.upgrade(alembic_config, "0003")
+        fixture_id = uuid.uuid4()
+        with test_engine.begin() as connection:
+            connection.execute(text(
+                "INSERT INTO sessions (id, created_at, raw_text, status) "
+                "VALUES (:id, now(), '旧批次原文', 'completed')"
+            ), {"id": fixture_id})
+            connection.execute(text(
+                "INSERT INTO observations (id, timestamp, raw_note, source, session_id) "
+                "VALUES (:id, now(), '旧观测', 'user', :id)"
+            ), {"id": fixture_id})
+        command.upgrade(alembic_config, "head")
         inspector = inspect(test_engine)
         tables = set(inspector.get_table_names())
         columns = {column["name"]: column for column in inspector.get_columns("observations")}
@@ -92,7 +103,13 @@ def main() -> int:
         with test_engine.connect() as connection:
             revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
 
-        check("migration 到达 0003 head", revision == "0003", str(revision))
+            version, token = connection.execute(text(
+                "SELECT observations.version, sessions.client_token FROM observations "
+                "JOIN sessions ON observations.session_id = sessions.id WHERE observations.id = :id"
+            ), {"id": fixture_id}).one()
+
+        check("migration 到达 0004 head", revision == "0004", str(revision))
+        check("旧观测从版本 1 开始且旧批次令牌为空", version == 1 and token is None)
         check("创建 observations 表", "observations" in tables, str(tables))
         check("创建 species 表", "species" in tables, str(tables))
         check("创建 sessions/photos 表", {"sessions", "photos"}.issubset(tables), str(tables))
@@ -144,11 +161,53 @@ def main() -> int:
         check("photos 三个外键存在", set(photo_fks) == {("species_id",), ("session_id",), ("observation_id",)}, str(photo_fks))
         photo_uniques = inspector.get_unique_constraints("photos")
         check("photos.content_hash 唯一", any(item["column_names"] == ["content_hash"] for item in photo_uniques), str(photo_uniques))
+        check("sessions.client_token UUID 唯一且可空",
+              session_columns["client_token"]["type"].__class__.__name__ == "UUID"
+              and session_columns["client_token"]["nullable"]
+              and any(item["column_names"] == ["client_token"] for item in inspector.get_unique_constraints("sessions")))
+        check("sessions.confirmation_result 使用 JSONB",
+              session_columns["confirmation_result"]["type"].__class__.__name__ == "JSONB")
+        check("observations.version 非空、默认 1 且有正数约束",
+              not columns["version"]["nullable"] and str(columns["version"]["default"]) == "1"
+              and any(item["name"] == "ck_observations_version_positive"
+                      for item in inspector.get_check_constraints("observations")))
+
+        with test_engine.begin() as connection:
+            connection.execute(text("UPDATE observations SET version = 3 WHERE id = :id"), {"id": fixture_id})
+            connection.execute(text(
+                "UPDATE sessions SET client_token = :id, confirmation_hash = 'fixture', "
+                "confirmation_result = '{\"created\": []}'::jsonb WHERE id = :id"
+            ), {"id": fixture_id})
+        command.downgrade(alembic_config, "0003")
+        inspector = inspect(test_engine)
+        with test_engine.connect() as connection:
+            preserved = connection.execute(text(
+                "SELECT observations.raw_note, sessions.raw_text FROM observations "
+                "JOIN sessions ON observations.session_id = sessions.id WHERE observations.id = :id"
+            ), {"id": fixture_id}).one()
+        check("0004 回退移除新增字段并保留旧数据和关联",
+              "version" not in {col["name"] for col in inspector.get_columns("observations")}
+              and not CONFIRMATION_COLUMNS & {col["name"] for col in inspector.get_columns("sessions")}
+              and tuple(preserved) == ("旧观测", "旧批次原文"))
+        command.upgrade(alembic_config, "head")
+        with test_engine.connect() as connection:
+            version = connection.execute(
+                text("SELECT version FROM observations WHERE id = :id"), {"id": fixture_id}
+            ).scalar_one()
+        check("0003 再升级到 0004 重新初始化版本", version == 1)
 
         command.downgrade(alembic_config, "base")
         inspector = inspect(test_engine)
         remaining = set(inspector.get_table_names())
         check("downgrade 删除全部业务表", not {"observations", "species", "sessions", "photos"} & remaining, str(remaining))
+        command.upgrade(alembic_config, "head")
+        with test_engine.connect() as connection:
+            revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+            empty = connection.execute(text(
+                "SELECT (SELECT count(*) FROM observations) + (SELECT count(*) FROM sessions) "
+                "+ (SELECT count(*) FROM photos) + (SELECT count(*) FROM species)"
+            )).scalar_one()
+        check("空 schema 从 base 直接升级到 0004", revision == "0004" and empty == 0)
         test_engine.dispose()
     finally:
         if old_url is None:

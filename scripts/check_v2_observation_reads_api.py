@@ -333,6 +333,7 @@ with TemporaryDirectory(prefix="vibirding-observation-reads-") as temp_dir:
             detail_payload = detail.json()
             check("详情返回 200", detail.status_code == 200, detail.text)
             expected_detail_fields = expected_summary_fields | {
+                "version",
                 "behavior",
                 "raw_note",
                 "confidence",

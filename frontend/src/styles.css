@@ -7,13 +7,23 @@
   --color-mint: #57cfc1;
   --color-purple: #a78bfa;
   --color-muted: #6e6b64;
-  --color-line: #20201e;
+  --color-line: var(--color-ink);
+  --color-placeholder: #716e67;
+  --color-danger-text: #8f1712;
+  --color-coral-pale: #ffe0dd;
+  --color-yellow-pale: #fff2ad;
+  --color-mint-pale: #d8f7ef;
+  --color-surface-overlay: rgb(255 253 247 / 72%);
+  --color-surface-faint: rgb(255 253 247 / 55%);
+  --color-backdrop: rgb(32 32 30 / 62%);
   --border-strong: 3px solid var(--color-line);
   --border-light: 2px solid var(--color-line);
-  --radius-large: 18px;
+  --radius-large: 16px;
   --radius-medium: 12px;
+  --radius-mobile: 14px;
   --shadow-hard: 7px 7px 0 var(--color-ink);
   --shadow-small: 4px 4px 0 var(--color-ink);
+  --shadow-dialog: 10px 10px 0 var(--color-ink);
   --focus-ring: 0 0 0 4px var(--color-purple);
   --space-1: 0.5rem;
   --space-2: 0.75rem;
@@ -22,6 +32,9 @@
   --space-5: 2rem;
   --space-6: 3rem;
   --page-max: 1280px;
+  --text-body: 1rem;
+  --text-label: 0.875rem;
+  --target-min: 44px;
   --font-body: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
     'Segoe UI', sans-serif;
   --font-display: 'Arial Black', 'Segoe UI Black', var(--font-body);
@@ -48,7 +61,7 @@ body {
   margin: 0;
   background-color: var(--color-paper);
   color: var(--color-ink);
-  font-size: 1rem;
+  font-size: var(--text-body);
   line-height: 1.5;
 }
 
@@ -92,6 +105,7 @@ h1,
 h2,
 h3 {
   color: var(--color-ink);
+  font-weight: 900;
 }
 
 h1 {
@@ -140,6 +154,7 @@ h3 {
 
 .brand {
   display: inline-flex;
+  min-height: var(--target-min);
   align-items: center;
   justify-self: start;
   gap: var(--space-2);
@@ -189,7 +204,7 @@ h3 {
   background: var(--color-yellow);
 }
 
-.mode-badge,
+.help-button,
 .count-badge,
 .number-stamp {
   display: inline-flex;
@@ -199,12 +214,14 @@ h3 {
   font-weight: 800;
 }
 
-.mode-badge {
+.help-button {
   justify-self: end;
+  min-height: var(--target-min);
   padding: 0.45rem 0.8rem;
   border-radius: 999px;
-  background: var(--color-mint);
+  background: var(--color-surface);
   font-size: 0.875rem;
+  cursor: pointer;
 }
 
 .page-shell {
@@ -291,7 +308,7 @@ h3 {
 }
 
 .records-grid {
-  grid-template-columns: minmax(0, 1.3fr) minmax(310px, 0.7fr);
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.7fr);
 }
 
 .panel {
@@ -373,7 +390,7 @@ textarea {
 
 textarea::placeholder,
 input::placeholder {
-  color: #716e67;
+  color: var(--color-placeholder);
   opacity: 1;
 }
 
@@ -387,7 +404,7 @@ input::placeholder {
   padding: var(--space-3);
   border: 2px dashed var(--color-ink);
   border-radius: var(--radius-medium);
-  background: rgb(255 253 247 / 72%);
+  background: var(--color-surface-overlay);
   text-align: left;
   cursor: pointer;
 }
@@ -414,6 +431,7 @@ input::placeholder {
   display: block;
   margin-top: 0.2rem;
   color: var(--color-muted);
+  font-size: var(--text-label);
 }
 
 .photo-drop p,
@@ -441,7 +459,7 @@ input::placeholder {
 .button--primary {
   width: 100%;
   padding: 0.8rem 1rem;
-  background: var(--color-coral);
+  background: var(--color-yellow);
 }
 
 .button--compact {
@@ -456,7 +474,6 @@ input::placeholder {
 .button--filter {
   align-self: end;
   padding: 0.7rem 1.2rem;
-  background: var(--color-coral);
 }
 
 .button--danger {
@@ -554,7 +571,7 @@ input::placeholder {
 
 .detail-placeholder {
   min-height: 330px;
-  background: rgb(255 253 247 / 55%);
+  background: var(--color-surface-faint);
 }
 
 .filters__actions {
@@ -572,7 +589,7 @@ input::placeholder {
   padding: var(--space-2) var(--space-3);
   border: var(--border-light);
   border-radius: var(--radius-medium);
-  background: #ffe0dd;
+  background: var(--color-coral-pale);
   font-weight: 800;
 }
 
@@ -631,8 +648,8 @@ input::placeholder {
 }
 
 .observation-row--selected {
-  border-width: 3px;
-  background: var(--color-yellow);
+  border: var(--border-strong);
+  background: var(--color-mint);
   box-shadow: var(--shadow-small);
 }
 
@@ -664,11 +681,12 @@ input::placeholder {
 }
 
 .observation-row__main > strong {
-  overflow: hidden;
   font-family: var(--font-display);
   font-size: 1.08rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.observation-row__main {
+  overflow-wrap: anywhere;
 }
 
 .observation-row__main > span,
@@ -754,12 +772,9 @@ input::placeholder {
 }
 
 .detail-photo-grid figcaption {
-  overflow: hidden;
   margin-top: 0.2rem;
-  font-size: 0.75rem;
+  font-size: var(--text-label);
   font-weight: 700;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .detail-no-photo,
@@ -769,7 +784,7 @@ input::placeholder {
   padding: var(--space-3);
   border: var(--border-light);
   border-radius: var(--radius-medium);
-  background: rgb(255 253 247 / 72%);
+  background: var(--color-surface-overlay);
 }
 
 .detail-facts {
@@ -789,7 +804,7 @@ input::placeholder {
 
 .detail-facts dt {
   color: var(--color-muted);
-  font-size: 0.75rem;
+  font-size: var(--text-label);
   font-weight: 800;
 }
 
@@ -815,7 +830,7 @@ input::placeholder {
   display: block;
   margin-top: var(--space-1);
   color: var(--color-muted);
-  font-size: 0.8rem;
+  font-size: var(--text-label);
   font-weight: 800;
 }
 
@@ -830,7 +845,7 @@ input::placeholder {
   border: var(--border-light);
   border-radius: 999px;
   background: var(--color-purple);
-  font-size: 0.75rem;
+  font-size: var(--text-label);
   font-weight: 800;
 }
 
@@ -841,7 +856,7 @@ input::placeholder {
 }
 
 dialog::backdrop {
-  background: rgb(32 32 30 / 62%);
+  background: var(--color-backdrop);
 }
 
 .dialog {
@@ -849,18 +864,27 @@ dialog::backdrop {
   max-width: none;
   max-height: calc(100dvh - 3rem);
   overflow-y: auto;
+  overflow-wrap: anywhere;
   padding: clamp(1.25rem, 3vw, 2rem);
   border: var(--border-strong);
   border-radius: var(--radius-large);
   background: var(--color-paper);
-  box-shadow: 10px 10px 0 var(--color-ink);
+  box-shadow: var(--shadow-dialog);
 }
 
 .dialog--confirm[open] {
   display: grid;
   width: min(calc(100% - 2rem), 520px);
   gap: var(--space-3);
-  background: #ffe0dd;
+  background: var(--color-coral-pale);
+}
+
+.dialog--help {
+  width: min(calc(100% - 2rem), 520px);
+}
+
+.dialog--help p:last-child {
+  margin-bottom: 0;
 }
 
 .dialog__mark {
@@ -945,11 +969,12 @@ dialog::backdrop {
   display: block;
   margin-top: 0.3rem;
   color: var(--color-muted);
+  font-size: var(--text-label);
   font-weight: 700;
 }
 
 .species-picker .field-error {
-  color: #8f1712;
+  color: var(--color-danger-text);
 }
 
 .species-options {
@@ -991,7 +1016,10 @@ dialog::backdrop {
 .species-options p {
   margin: 0;
   color: var(--color-muted);
-  font-size: 0.8rem;
+}
+
+.species-options button span {
+  font-size: var(--text-label);
 }
 
 .species-options p {
@@ -1058,10 +1086,13 @@ dialog::backdrop {
 }
 
 .photo-tile__body > strong {
-  overflow: hidden;
-  font-size: 0.875rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: var(--text-label);
+}
+
+.photo-tile__body,
+.draft-card,
+.write-result {
+  overflow-wrap: anywhere;
 }
 
 .status-label,
@@ -1072,13 +1103,13 @@ dialog::backdrop {
 .write-result li span {
   display: block;
   color: var(--color-muted);
-  font-size: 0.8rem;
+  font-size: var(--text-label);
   font-weight: 700;
 }
 
 .photo-tile select,
 .draft-fields input {
-  min-height: 42px;
+  min-height: var(--target-min);
   padding: 0.45rem 0.55rem;
 }
 
@@ -1089,12 +1120,12 @@ dialog::backdrop {
 }
 
 .photo-tile__actions button {
-  min-height: 36px;
+  min-height: var(--target-min);
   padding: 0.3rem 0.65rem;
   border: var(--border-light);
   border-radius: 8px;
   background: var(--color-surface);
-  font-size: 0.8rem;
+  font-size: var(--text-label);
   font-weight: 800;
   cursor: pointer;
 }
@@ -1108,12 +1139,12 @@ dialog::backdrop {
   padding: var(--space-2) var(--space-3);
   border: var(--border-light);
   border-radius: var(--radius-medium);
-  background: #ffe0dd;
+  background: var(--color-coral-pale);
 }
 
 .warning-box,
 .warning-list {
-  background: #fff2ad;
+  background: var(--color-yellow-pale);
 }
 
 .warning-list ul {
@@ -1170,7 +1201,7 @@ dialog::backdrop {
   border: var(--border-light);
   border-radius: 999px;
   background: var(--color-mint);
-  font-size: 0.75rem;
+  font-size: var(--text-label);
   font-weight: 900;
 }
 
@@ -1188,7 +1219,7 @@ dialog::backdrop {
   margin-bottom: var(--space-3);
   color: var(--color-muted);
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 0.75rem;
+  font-size: var(--text-label);
   font-weight: 700;
 }
 
@@ -1262,15 +1293,15 @@ dialog::backdrop {
   padding: clamp(1rem, 4vw, 2.5rem);
   border: var(--border-strong);
   border-radius: var(--radius-medium);
-  background: #d8f7ef;
+  background: var(--color-mint-pale);
 }
 
 .write-result--partial {
-  background: #fff2ad;
+  background: var(--color-yellow-pale);
 }
 
 .write-result--failed {
-  background: #ffe0dd;
+  background: var(--color-coral-pale);
 }
 
 .write-result__mark {
@@ -1353,7 +1384,7 @@ dialog::backdrop {
     flex: 1;
   }
 
-  .mode-badge {
+  .help-button {
     grid-column: 2;
     grid-row: 1;
   }
@@ -1403,6 +1434,7 @@ dialog::backdrop {
 @media (max-width: 560px) {
   :root {
     --shadow-hard: 5px 5px 0 var(--color-ink);
+    --shadow-dialog: var(--shadow-hard);
   }
 
   .app-shell {
@@ -1412,7 +1444,7 @@ dialog::backdrop {
 
   .topbar {
     padding: var(--space-2);
-    border-radius: 14px;
+    border-radius: var(--radius-mobile);
   }
 
   .brand__mark {
@@ -1424,15 +1456,9 @@ dialog::backdrop {
     font-size: 1rem;
   }
 
-  .mode-badge {
-    max-width: 118px;
-    font-size: 0.75rem;
-    text-align: center;
-  }
-
   .top-nav__link {
     min-width: 0;
-    min-height: 44px;
+    min-height: var(--target-min);
     padding-inline: 0.6rem;
   }
 
@@ -1457,7 +1483,6 @@ dialog::backdrop {
 
   .steps__item {
     padding-inline: 0.35rem;
-    font-size: 0.75rem;
   }
 
   .steps__item span {
@@ -1467,7 +1492,7 @@ dialog::backdrop {
   .panel,
   .filters {
     padding: var(--space-3);
-    border-radius: 14px;
+    border-radius: var(--radius-mobile);
   }
 
   .filters {
@@ -1560,8 +1585,7 @@ dialog::backdrop {
     inset: auto 0 var(--space-2);
     width: calc(100% - 1rem);
     max-height: calc(100dvh - 1rem);
-    border-radius: 14px;
-    box-shadow: 5px 5px 0 var(--color-ink);
+    border-radius: var(--radius-mobile);
   }
 
   .empty-state__tags {

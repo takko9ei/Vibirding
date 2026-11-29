@@ -304,6 +304,27 @@ describe('CapturePage', () => {
     )
   })
 
+  it('retries an interrupted confirmation with the same token and request', async () => {
+    const user = userEvent.setup()
+    const createObservations = vi.fn()
+      .mockRejectedValueOnce(new DOMException('Timed out', 'TimeoutError'))
+      .mockResolvedValueOnce({ session_id: secondMediaId, created: [], failed: [] })
+    render(<CapturePage client={makeClient({ createObservations })} />)
+
+    const note = screen.getByLabelText<HTMLInputElement>('观察笔记')
+    await user.type(note, '一只家燕')
+    await user.click(screen.getByRole('button', { name: '整理观察笔记' }))
+    await user.click(await screen.findByRole('button', { name: '确认写入 1 条' }))
+    const retry = await screen.findByRole('button', { name: '重试确认写入' })
+    expect(screen.getByRole('alert').textContent).toContain('可能已提交')
+    expect(note.disabled).toBe(true)
+    await user.click(retry)
+    await screen.findByText('这批记录未能写入')
+    expect(createObservations).toHaveBeenCalledTimes(2)
+    expect(createObservations.mock.calls[0][0].client_token).toMatch(/^[a-f0-9-]{36}$/)
+    expect(createObservations.mock.calls[1][0]).toEqual(createObservations.mock.calls[0][0])
+  })
+
   it('blocks duplicate parse and confirm requests while each request is pending', async () => {
     const user = userEvent.setup()
     const parsePending = deferred<ParseResult>()

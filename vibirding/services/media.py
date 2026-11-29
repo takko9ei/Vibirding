@@ -9,10 +9,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import BinaryIO
 
+from sqlalchemy import func, select
+
 from .. import config
 from ..db.repository import PhotoRepository
 from ..db.session import SessionFactory
 from ..schemas import PhotoMetadataInput, StoredPhoto
+
+
+MEDIA_MAINTENANCE_LOCK_ID = 0x5649424D
 
 
 class MediaValidationError(ValueError):
@@ -66,7 +71,6 @@ class MediaStorageService:
                 raise MediaValidationError("文件内容不是有效的 JPEG。")
 
             final_path = self._media_dir / f"{content_hash}.jpg"
-            os.replace(temporary_path, final_path)
 
             metadata = PhotoMetadataInput(
                 photo_id=self._id_factory(),
@@ -77,6 +81,9 @@ class MediaStorageService:
                 size_bytes=size_bytes,
             )
             with self._session_factory.begin() as session:
+                # Cleanup must see either the old file or the committed reference.
+                session.execute(select(func.pg_advisory_xact_lock_shared(MEDIA_MAINTENANCE_LOCK_ID)))
+                os.replace(temporary_path, final_path)
                 row, created = PhotoRepository(session).create_or_get(metadata)
 
             return StoredPhoto(

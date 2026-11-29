@@ -7,8 +7,8 @@
 
 ## 当前状态
 
-- 当前分支为 `codex/3.12-frontend-acceptance`，复验基线与工作区 HEAD 均为 PR #1 合并提交
-  `622401dde6dd6813b6e88c42698d498cfc3af29c`，与远端 `v2` 一致。
+- 当前分支为 `codex/v2-wrapup`，基线与 HEAD 均为 `5ac62b3`（`v2.0`）。遗留项 W1–W7
+  的改动保存在工作区，等待 Muse 审查和提交。
 - v1 的单条笔记、可选单图、CLI、四工具、权限闸、trace 和 eval 能力保留。
 - v2 第 1 步 PostgreSQL 存储替换已实现、验证并提交。
 - v2 **2.1 文本拆分已实现、验证并提交**。
@@ -30,10 +30,33 @@
 - v2 **3.10 React 输入流程已实现、验证并提交**。
 - v2 **3.11 React 管理流程已提交（`c5d3dbc`）**。
 - v2 **3.12 前端总体验收通过并合并**。
-- v2 **第 4 步发布候选复验完成，候选文档待 Muse 审查与提交**。拟在包含候选文档的
-  最终提交上标记 `v2.0`，目标 SHA 待 Muse 提交，创建 tag 由用户确认。
+- v2 **第 4 步发布候选复验已完成并标记 `v2.0`**。
 
-## 第 4 步复验
+## v2 遗留项收尾
+
+| 工单 | 工作区处置与验收 |
+| --- | --- |
+| W1 顶部品牌与帮助 | 内联 SVG 鸟形标识，提供使用共享 Modal 的「帮助」。组件与三档 Chromium 验证两页导航、弹层内容、Escape 和焦点回归。 |
+| W2 视觉验收 | 三档 Chromium 逐项验收字号、触控尺寸、布局、长文本、边框、圆角、硬阴影和设计 token。另检查 850/851px 与 560/561px 断点。其他浏览器和物理设备未覆盖。 |
+| W3 确认与编辑 | 同令牌安全重试，保留原批次结果。PATCH 使用详情版本，冲突提示「记录已更新，请刷新」。API、组件和三档 Chromium 均覆盖。 |
+| W4 名录预演 | `import_ebird_taxonomy.py --dry-run` 报告新增、更新、跳过。临时 schema 验证零写入，正式导入幂等。 |
+| W5 媒体清理 | `cleanup_orphan_media.py` 默认报告，`--apply` 执行。覆盖 24 小时宽限期、全部照片引用、符号链接及与上传互斥。 |
+| W6 S4 自检 | `env -i` 从 21/30 修复到 30/30。离线桩使用脚本内凭证夹具，缺凭证的真实校验路径继续测试。 |
+| W7 Git 忽略 | 忽略任意目录的 `credentials.json` 和 `credentials-*.json`。根目录、嵌套、相近反例与跟踪文件核查通过。 |
+
+迁移 head 为 `0004`。独立 schema 已验证已有数据升级、回退到 `0003` 和从 base 升级。
+开发库仍为 `0003`。
+
+本轮迁移 31/31，API 总验收 47/47，API 分项 245/245，前端 28/28，类型检查、lint 和构建
+通过。v1 自检 139/139，v2 领域 163/163，固定离线 eval 为 v1 13/13、v2 6/6。
+
+真实 provider 质量仍按 P2 候选另议。Docker、跨机安装和生产部署留待相应环境。
+旧 JSONL 数据迁移、认证与多用户、跨提交上下文、异步/取消/流式、物种统计和按种浏览照片
+仍在既定范围外。输入页的历史查询仍支持架构 §8.3 的明确句式。
+
+命令、计数、视觉规格对照表和遗留范围见 [开发交接](handover/DEVELOPMENT_STATUS.md)。
+
+## 第 4 步历史复验
 
 | 验证 | 2026-11-29 结果 |
 | --- | --- |
@@ -353,7 +376,8 @@ PostgreSQL volume 持久保存数据；`docker compose down -v` 会删除该 vol
 - `scripts/check_v2_frontend_acceptance.py`：3.12 真实浏览器、Vite 代理、Uvicorn 和隔离 PostgreSQL 验收。
 - `frontend/`：3.9–3.12 React 双页应用与业务流程；`npm test` / `npm run typecheck` /
   `npm run lint` / `npm run build` 验证。
-- `scripts/import_ebird_taxonomy.py`：从 eBird API 幂等导入当前物种名录。
+- `scripts/import_ebird_taxonomy.py`：从 eBird API 幂等导入当前物种名录，支持 `--dry-run`。
+- `scripts/cleanup_orphan_media.py` 与 `scripts/check_v2_orphan_media.py`：孤儿媒体清理及离线验证。
 - `scripts/db_test_support.py`：测试 schema 隔离。
 - `scripts/run_s2.py`：Gemini 备用 provider 手动冒烟。
 - `scripts/run_s6.py`：预算耗尽和工具失败手动演示。
@@ -364,4 +388,4 @@ CLI 入口为 `python -m vibirding`，Web 入口由 FastAPI 和双页 React 应�
 
 ## 当前 review 边界
 
-当前只审查第 4 步的候选文档、复验证据和遗留项。Muse 审查并提交后，由用户确认发布闸口。
+Muse 审查并提交 `codex/v2-wrapup` 的 W1–W7 工作区变更与本轮离线验收证据。

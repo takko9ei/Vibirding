@@ -172,25 +172,207 @@ def button(scope, name):
     return scope.get_by_role("button", name=name, exact=True)
 
 
-def capture(page, base, factory, stale_species_id, photos, requests):
+def visual_spec(page, issues, stage, *, long_text="", grid=None):
+    failures = page.evaluate("""({longText, grid}) => {
+        const failures = [];
+        const check = (ok, message) => { if (!ok) failures.push(message); };
+        const visible = (el) => el.getClientRects().length && getComputedStyle(el).visibility === 'visible';
+        const each = (selector, fn) => [...document.querySelectorAll(selector)].filter(visible).forEach(fn);
+        const style = getComputedStyle;
+        const size = (el) => parseFloat(style(el).fontSize);
+        const bounds = (el) => el.getBoundingClientRect();
+        const label = (el) => el.className || el.getAttribute('type') || el.tagName;
+        const main = 'body, h1, h2, h3, main p:not(.eyebrow), .dialog p:not(.eyebrow), .observation-row__main > strong';
+        const tags = '.eyebrow, .field-label, label > span, .top-nav__link, .help-button, .steps__item, ' +
+            '.count-badge, .source-badge, .photo-drop small, .status-label, .photo-tile__actions button, ' +
+            '.detail-facts dt, .detail-session > span, .detail-flags span, .confirm-bar span, ' +
+            '.draft-photos span, .draft-meta, .write-result li span, .detail-photo-grid figcaption, ' +
+            '.species-options button span, .species-picker small';
+        const inputs = 'input:not(.visually-hidden), textarea, select';
+        const targets = inputs + ', button, a[href]';
+        for (const [selector, minimum, name] of [[main, 16, '正文'], [tags, 14, '标签'], [inputs, 16, '输入']]) {
+            each(selector, el => check(size(el) >= minimum, `${name} ${label(el)} ${size(el)}px < ${minimum}px`));
+        }
+        if (innerWidth <= 560) {
+            each(targets, el => {
+                const {width, height} = bounds(el);
+                check(width >= 44 && height >= 44, `触控 ${label(el)} ${width}×${height}px < 44×44px`);
+            });
+            each('.confirm-bar__actions, .dialog__actions, .filters__actions', el => {
+                const children = [...el.children].filter(visible);
+                for (const child of children) {
+                    check(Math.abs(bounds(el).width - bounds(child).width) <= 1,
+                        `全宽操作 ${label(child)}`);
+                }
+                check(children.every((child, i) => !i || bounds(child).top >= bounds(children[i - 1]).bottom),
+                    `竖排操作 ${label(el)}`);
+            });
+            each('.detail-panel--mobile-open', el => check(Math.abs(bounds(el).width - innerWidth) <= 1,
+                '移动详情层未铺满视口'));
+        }
+        each('.topbar, .panel:not(.detail-panel--mobile-open), .filters, .button:not(:focus-visible), ' +
+            '.draft-card, .confirm-bar, .dialog', el => {
+            const css = style(el);
+            const border = parseFloat(css.borderTopWidth);
+            const radius = parseFloat(css.borderTopLeftRadius);
+            check(border >= 2 && border <= 3, `边框 ${label(el)} ${border}px`);
+            check(radius >= 10 && radius <= 16, `圆角 ${label(el)} ${radius}px`);
+            const shadow = css.boxShadow.match(/(-?[\\d.]+)px/g)?.map(parseFloat) || [];
+            check(shadow[0] > 0 && shadow[1] > 0 && shadow[2] === 0, `硬阴影 ${label(el)} ${css.boxShadow}`);
+        });
+        if (grid) {
+            const columns = (selector) => style(document.querySelector(selector)).gridTemplateColumns.split(' ').map(parseFloat);
+            const widths = columns(grid);
+            if (innerWidth > 850) {
+                const ratio = widths[0] / (widths[0] + widths[1]);
+                const expected = grid === '.capture-grid' ? 0.40 : 0.65;
+                check(widths.length === 2 && Math.abs(ratio - expected) <= 0.02, `双栏比例 ${grid} ${widths}`);
+            } else {
+                check(widths.length === 1, `单列 ${grid} ${widths}`);
+            }
+            if (grid === '.records-grid' && innerWidth <= 850) {
+                check(columns('.filters').length === (innerWidth <= 560 ? 1 : 2), '窄屏筛选列数');
+            }
+            const nav = bounds(document.querySelector('.top-nav'));
+            const brand = bounds(document.querySelector('.brand'));
+            check(innerWidth > 850 ? nav.top < brand.bottom : nav.top >= brand.bottom, '顶部导航未按断点重排');
+        }
+        if (longText) {
+            each(longText, el => {
+                const old = el.textContent;
+                el.textContent = '长地点或物种名称'.repeat(8) + 'UnbrokenText'.repeat(12) + '.jpg';
+                try {
+                    const range = document.createRange();
+                    range.selectNodeContents(el);
+                    const owner = el.closest('.draft-card, .photo-tile, .observation-row, .detail-panel, .dialog');
+                    const container = bounds(owner);
+                    const scrollRoom = owner.matches('.detail-panel--mobile-open, .dialog')
+                        ? owner.scrollHeight - owner.clientHeight : 0;
+                    const rects = [...range.getClientRects()];
+                    check(rects.length > 1 && el.scrollWidth <= el.clientWidth + 1 && rects.every(rect =>
+                        rect.left >= container.left - 1 && rect.right <= container.right + 1 &&
+                        rect.top >= container.top - owner.scrollTop - 1 &&
+                        rect.bottom <= container.bottom + scrollRoom - owner.scrollTop + 1),
+                    `长文本 ${label(el)} 被裁切或超出容器`);
+                    if (el.matches('.draft-card__header h3')) {
+                        const badge = bounds(el.closest('header').querySelector('.source-badge'));
+                        check(rects.every(rect => rect.right <= badge.left + 1 || rect.bottom <= badge.top + 1 ||
+                            rect.top >= badge.bottom - 1), '草稿物种与来源标签重叠');
+                    }
+                    check(document.documentElement.scrollWidth <= innerWidth, `长文本 ${label(el)} 引起页面横向溢出`);
+                } finally {
+                    el.textContent = old;
+                }
+            });
+        }
+        return failures;
+    }""", {"longText": long_text, "grid": grid})
+    issues.extend(f"{stage}: {message}" for message in failures)
+
+
+def design_tokens(page, issues):
+    failures = page.evaluate("""() => {
+        const tokenStyles = {
+            body: {'background-color': '--color-paper', color: '--color-ink'},
+            ':root': {'font-family': '--font-body'},
+            h1: {'font-family': '--font-display'},
+            '.app-shell': {width: '--page-max'},
+            '.topbar': {border: '--border-strong', 'border-radius': '--radius-large',
+                'box-shadow': '--shadow-hard', background: '--color-surface', padding: '--space-2'},
+            '.button': {border: '--border-light', 'border-radius': '--radius-medium',
+                'box-shadow': '--shadow-small', background: '--color-yellow'},
+            'button:focus-visible': {'box-shadow': '--focus-ring'},
+            '.button--primary': {background: '--color-yellow'},
+            '.button--danger': {background: '--color-coral'},
+            '.top-nav__link--active': {background: '--color-yellow'},
+            '.steps__item--active': {background: '--color-yellow'},
+            '.observation-row--selected': {background: '--color-mint'},
+            '.source-badge': {background: '--color-mint'},
+            '.count-badge--purple': {background: '--color-purple'},
+            '.write-result': {background: '--color-mint-pale'},
+            '.write-result--failed': {background: '--color-coral-pale'},
+            '.write-result--partial': {background: '--color-yellow-pale'},
+        };
+        const flatten = (rules) => [...rules].flatMap(rule => [
+            ...(rule.selectorText && rule.style ? [rule] : []),
+            ...(rule.cssRules ? flatten(rule.cssRules) : []),
+        ]);
+        const rules = [...document.styleSheets].flatMap(sheet => flatten(sheet.cssRules));
+        const missing = Object.entries(tokenStyles).flatMap(([selector, entries]) =>
+            Object.entries(entries).filter(([property, token]) =>
+                !rules.some(rule => rule.selectorText?.split(',').map(s => s.trim()).includes(selector) &&
+                    rule.style.getPropertyValue(property).includes(`var(${token})`)))
+                .map(([property, token]) => `${selector} ${property} 未使用 ${token}`));
+        const rawColors = rules.filter(rule => rule.selectorText && rule.selectorText !== ':root' &&
+            /#[\\da-f]{3,8}\\b|(?:rgb|hsl)a?\\(/i.test(rule.style.cssText));
+        return [...missing, ...rawColors.map(rule => `${rule.selectorText} 使用未集中管理的颜色值`)];
+    }""")
+    issues.extend(f"设计 token: {message}" for message in failures)
+
+
+def responsive_edges(page, issues, grid):
+    viewport = page.viewport_size
+    if viewport["width"] != 1024:
+        return
+    try:
+        for width in (851, 850, 561, 560):
+            page.set_viewport_size({"width": width, "height": viewport["height"]})
+            visual_spec(page, issues, f"{grid} 断点 {width}px", grid=grid)
+    finally:
+        page.set_viewport_size(viewport)
+
+
+def project_help(page, base, mobile, issues):
+    page.goto(base)
+    brand = page.get_by_role("link", name="Vibirding 首页")
+    expect(brand.locator("svg path").first).to_be_attached()
+    nav = page.get_by_role("navigation", name="主导航")
+    expect(nav.get_by_role("link")).to_have_count(2)
+    help_button = button(page, "帮助")
+    layout(page, "顶部品牌和导航", brand, *nav.get_by_role("link").all(), help_button)
+    help_button.press("Enter")
+    dialog = page.get_by_role("dialog", name="关于 Vibirding")
+    close = button(dialog, "关闭")
+    focus(close)
+    expect(dialog.get_by_text("v2.0", exact=False)).to_be_visible()
+    expect(dialog.get_by_text("PostgreSQL", exact=False)).to_be_visible()
+    expect(dialog.get_by_text("DeepSeek", exact=False)).to_be_visible()
+    visual_spec(page, issues, "帮助")
+    page.keyboard.press("Tab")
+    focus(close)
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    focus(help_button)
+    if mobile:
+        help_button.tap()
+        close.tap()
+    else:
+        help_button.click()
+        close.click()
+    expect(dialog).to_have_count(0)
+    assert page.url == f"{base}/"
+
+
+def capture(page, base, factory, stale_species_id, photos, requests, issues):
     page.goto(base)
     note = page.get_by_label("观察笔记")
     upload = page.get_by_label("选择照片")
     insert = page.get_by_role("button", name="插入照片", exact=False)
     organise = page.get_by_role("button", name="整理观察笔记", exact=False)
 
-    for _ in range(8):
+    nav = page.get_by_role("navigation", name="主导航")
+    navigation = nav.get_by_role("link", name="记一笔")
+    page.get_by_role("link", name="Vibirding 首页").press("Tab")
+    focus(navigation)
+    for control in (nav.get_by_role("link", name="观察记录"), button(page, "帮助"), note, insert):
         page.keyboard.press("Tab")
-        if note.evaluate("el => el === document.activeElement"):
-            break
-        if page.locator(":focus").evaluate("el => el.matches('.top-nav__link')"):
-            focus(page.locator(":focus"))
-    focus(note)
-    page.keyboard.press("Tab")
-    focus(insert)
+        focus(control)
     page.keyboard.press("Shift+Tab")
     focus(note)
     layout(page, "记一笔/初始", note, insert)
+    visual_spec(page, issues, "记一笔/初始", grid=".capture-grid")
+    responsive_edges(page, issues, ".capture-grid")
+    design_tokens(page, issues)
 
     def preview(number):
         organise.click()
@@ -210,7 +392,28 @@ def capture(page, base, factory, stale_species_id, photos, requests):
     note.fill("在文本公园看见灰喜鹊")
     confirm = preview(1)
     assert counts(factory) == (0, 0, 0)
-    write(confirm, (1, 1, 0))
+    post_path = f"{base}/api/observations"
+    interrupted = []
+
+    def drop_committed_response(route):
+        assert route.request.method == "POST"
+        response = route.fetch()
+        assert response.status == 201
+        interrupted.append((route.request.post_data_json, response.json()))
+        route.abort("failed")
+
+    page.route(post_path, drop_committed_response, times=1)
+    confirm.click()
+    expect(page.get_by_text("这批记录可能已提交", exact=False)).to_be_visible()
+    assert counts(factory) == (1, 1, 0)
+    expect(note).to_be_disabled()
+    with page.expect_response(lambda response: response.url == post_path and response.request.method == "POST") as retry:
+        button(page, "重试确认写入").click()
+    first_request, first_result = interrupted[0]
+    assert first_request["client_token"] and retry.value.request.post_data_json == first_request
+    assert retry.value.status == 201 and retry.value.json() == first_result
+    expect(page.get_by_role("heading", name="全部写入完成")).to_be_visible()
+    assert counts(factory) == (1, 1, 0)
     reset()
 
     upload.set_input_files({"name": "photo-only.jpg", "mimeType": "image/jpeg", "buffer": photos[0]})
@@ -224,6 +427,7 @@ def capture(page, base, factory, stale_species_id, photos, requests):
     page.route(failed_upload, lambda route: route.fulfill(status=503, json={"detail": "验收：首次上传失败"}), times=1)
     upload.set_input_files({"name": "reassigned.jpg", "mimeType": "image/jpeg", "buffer": photos[1]})
     expect(page.get_by_text("失败：验收：首次上传失败")).to_be_visible()
+    visual_spec(page, issues, "记一笔/上传失败")
     note.fill("在混合公园看见灰喜鹊")
     confirm = preview(1)
     assert counts(factory) == (2, 2, 1)
@@ -239,8 +443,10 @@ def capture(page, base, factory, stale_species_id, photos, requests):
     page.get_by_label("照片归属").select_option("draft-2")
     expect(cormorant.get_by_text("关联照片 · 1", exact=True)).to_be_visible()
     layout(page, "记一笔/混合预览", page.get_by_label("照片归属"), cormorant.get_by_label("地点"), confirm)
+    visual_spec(page, issues, "记一笔/混合预览",
+                long_text=".draft-card__header h3, .photo-tile__body > strong")
     assert counts(factory) == (2, 2, 2)
-    assert sum(method == "POST" and path == "/api/observations" for method, path in requests) == 2
+    assert sum(method == "POST" and path == "/api/observations" for method, path in requests) == 3
     write(confirm, (4, 3, 2))
     reset()
 
@@ -253,6 +459,7 @@ def capture(page, base, factory, stale_species_id, photos, requests):
     write(confirm, (5, 4, 2), title="部分记录已写入")
     expect(page.get_by_text("草稿引用的 species_id 不存在。")).to_be_visible()
     layout(page, "记一笔/部分成功", button(page, "记录下一次观察"))
+    visual_spec(page, issues, "记一笔/部分成功")
     reset()
 
     request_index = len(requests)
@@ -267,7 +474,7 @@ def capture(page, base, factory, stale_species_id, photos, requests):
     assert counts(factory) == (5, 4, 2)
 
 
-def manage(page, base, factory, photos, requests, mobile):
+def manage(page, base, factory, photos, requests, mobile, issues):
     page.get_by_role("link", name="观察记录", exact=True).click()
     expect(page).to_have_url(f"{base}/observations")
     place_filter = page.get_by_role("form", name="筛选观察记录").get_by_label("地点")
@@ -282,6 +489,9 @@ def manage(page, base, factory, photos, requests, mobile):
     expect(page.locator(".observation-row")).to_have_count(1)
     expect(row).to_be_enabled()
     layout(page, "观察记录/列表", row)
+    visual_spec(page, issues, "观察记录/列表", grid=".records-grid",
+                long_text=".observation-row__main > strong, .observation-row__main > span:last-child")
+    responsive_edges(page, issues, ".records-grid")
 
     if mobile:
         row.press("Enter")
@@ -308,6 +518,9 @@ def manage(page, base, factory, photos, requests, mobile):
     image_link = detail.get_by_role("link", name="查看原图：reassigned.jpg")
     edit, delete = button(detail, "编辑记录"), button(detail, "删除记录")
     layout(page, "观察记录/详情", image_link, edit, delete)
+    visual_spec(page, issues, "观察记录/详情",
+                long_text=".observation-detail__title h3, .detail-facts dd, .detail-note p, "
+                          ".detail-session p, .detail-photo-grid figcaption")
     image_url = image_link.get_attribute("href")
     assert page.request.get(f"{base}{image_url}").body() == photos[1]
     with page.expect_popup() as original:
@@ -333,9 +546,25 @@ def manage(page, base, factory, photos, requests, mobile):
         edit.tap()
     else:
         edit.click()
+    selected = page.request.get(f"{base}/api/observations", params={"place": "改派公园"}).json()["items"][0]
+    detail_url = f"{base}/api/observations/{selected['observation_id']}"
+    external_detail = page.request.get(detail_url).json()
+    updated = page.request.patch(detail_url, data={"version": external_detail["version"], "behavior": "另一窗口更新"})
+    assert updated.status == 200
+    save.click()
+    expect(edit_dialog.get_by_text("记录已更新，请刷新")).to_be_visible()
+    expect(save).to_be_disabled()
+    layout(page, "观察记录/编辑冲突", button(edit_dialog, "刷新记录"))
+    visual_spec(page, issues, "观察记录/编辑冲突")
+    button(edit_dialog, "刷新记录").click()
+    expect(edit_dialog).to_have_count(0)
+    expect(detail.get_by_text("另一窗口更新", exact=True)).to_be_visible()
+    edit.click()
+    expect(edit_dialog.get_by_label("行为")).to_have_value("另一窗口更新")
     edit_dialog.get_by_label("物种").fill("山喜鹊")
     edit_dialog.get_by_role("option", name="灰喜鹊", exact=False).click()
     layout(page, "观察记录/编辑", close_edit, save)
+    visual_spec(page, issues, "观察记录/编辑")
     save.click()
     expect(edit_dialog).to_have_count(0)
     expect(detail.get_by_role("heading", name=GREY[0])).to_be_visible()
@@ -350,6 +579,7 @@ def manage(page, base, factory, photos, requests, mobile):
     page.keyboard.press("Tab")
     focus(cancel)
     layout(page, "观察记录/删除确认", cancel, destroy)
+    visual_spec(page, issues, "观察记录/删除确认", long_text="#confirm-description")
     expect(confirm.get_by_text("将删除“灰喜鹊”", exact=False)).to_be_visible()
     assert counts(factory) == (5, 4, 2)
     assert all(method != "DELETE" for method, _ in requests)
@@ -367,7 +597,7 @@ def manage(page, base, factory, photos, requests, mobile):
     expect(page.get_by_role("heading", name="观察记录", exact=True)).to_be_focused()
     assert counts(factory) == (4, 4, 2)
     assert sum(method == "DELETE" for method, _ in requests) == 1
-    assert sum(method == "PATCH" for method, _ in requests) == 1
+    assert sum(method == "PATCH" for method, _ in requests) == 2
     assert page.request.get(f"{base}{image_url}").body() == photos[1]
     with factory() as session:
         media = session.scalar(select(PhotoRow).where(PhotoRow.original_filename == "reassigned.jpg"))
@@ -381,6 +611,7 @@ def manage(page, base, factory, photos, requests, mobile):
 
 
 def run_width(browser, width, global_schemas):
+    issues = []
     with TemporaryDirectory(prefix="vibirding-frontend-") as scratch:
         root = Path(scratch)
         media_dir = root / "media"
@@ -423,17 +654,24 @@ def run_width(browser, width, global_schemas):
                             requests.append((request.method, request.url.removeprefix(base)))
 
                     page.on("request", remember)
-                    capture(page, base, factory, stale.id, photos, requests)
-                    print(f"[PASS] {width}px 记一笔：键盘焦点、布局、输入与只读查询、确认前后及部分成功")
-                    manage(page, base, factory, photos, requests, mobile)
+                    project_help(page, base, mobile, issues)
+                    print(f"[PASS] {width}px 鸟形品牌、双页导航、帮助内容及弹层焦点")
+                    capture(page, base, factory, stale.id, photos, requests, issues)
+                    print(f"[PASS] {width}px 记一笔：键盘焦点、布局、输入与只读查询、确认重试及部分成功")
+                    manage(page, base, factory, photos, requests, mobile, issues)
                     assert not errors, errors
-                    print(f"[PASS] {width}px 观察记录：筛选、原图、编辑、删除、弹层焦点及布局"
+                    print(f"[PASS] {width}px 观察记录：筛选、原图、编辑冲突、删除、弹层焦点及布局"
                           + ("、触控详情" if mobile else ""))
                 finally:
                     context.close()
     assert not root.exists(), "Temporary media/work directory remains"
     assert acceptance_schemas() == global_schemas, "Temporary PostgreSQL schema remains"
     print(f"[PASS] {width}px 清理：Chromium context、Vite、Uvicorn、媒体目录和 schema")
+    for issue in dict.fromkeys(issues):
+        print(f"[FAIL] {width}px {issue}")
+    if not issues:
+        print(f"[PASS] {width}px 视觉规格：字号、目标尺寸、布局、长文本和设计 token")
+    return len(issues)
 
 
 def main():
@@ -444,10 +682,11 @@ def main():
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=args.chromium)
         try:
-            for width in (1024, 736, 360):
-                run_width(browser, width, schemas)
+            failures = sum(run_width(browser, width, schemas) for width in (1024, 736, 360))
         finally:
             browser.close()
+    if failures:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

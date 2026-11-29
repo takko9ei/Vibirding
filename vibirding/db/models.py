@@ -8,6 +8,7 @@ from typing import Any
 
 from sqlalchemy import (
     BigInteger,
+    CheckConstraint,
     DateTime,
     Float,
     ForeignKey,
@@ -53,6 +54,7 @@ class SessionRow(Base):
     """One explicitly confirmed multi-observation submission."""
 
     __tablename__ = "sessions"
+    __table_args__ = (UniqueConstraint("client_token", name="uq_sessions_client_token"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -61,12 +63,18 @@ class SessionRow(Base):
     raw_text: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(Text, nullable=False)
     user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True))
+    client_token: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True))
+    confirmation_hash: Mapped[str | None] = mapped_column(Text)
+    confirmation_result: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
 
 
 class ObservationRow(Base):
     """Database representation of the v1-compatible Observation."""
 
     __tablename__ = "observations"
+    __table_args__ = (
+        CheckConstraint("version > 0", name="ck_observations_version_positive"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
     sequence_no: Mapped[int] = mapped_column(
@@ -76,6 +84,7 @@ class ObservationRow(Base):
         nullable=False,
     )
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, server_default=text("1"), nullable=False)
     place: Mapped[str | None] = mapped_column(Text)
     obs_date: Mapped[str | None] = mapped_column(Text)
     time_of_day: Mapped[str | None] = mapped_column(Text)

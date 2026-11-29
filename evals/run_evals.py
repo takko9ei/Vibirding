@@ -38,6 +38,7 @@ from datetime import datetime
 from pathlib import Path
 
 import yaml
+from sqlalchemy import func, select
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -48,11 +49,12 @@ except Exception:
 
 from vibirding.agent.loop import run_agent_turn  # noqa: E402
 from vibirding.agent.prompt import SYSTEM_PROMPT, today_hint  # noqa: E402
+from vibirding.db.models import ObservationRow  # noqa: E402
+from vibirding.db.session import build_engine  # noqa: E402
 from vibirding.harness.budget import Budget  # noqa: E402
 from vibirding.harness.permissions import Permissions  # noqa: E402
 from vibirding.harness.trace import TraceWriter  # noqa: E402
 from vibirding.llm.mock import MockClient  # noqa: E402
-from vibirding.memory.log import Log  # noqa: E402
 from vibirding.schemas import ModelResponse, ToolCall, ToolResult  # noqa: E402
 from vibirding.tools.bird_id import BirdIdInput, BirdIdTool  # noqa: E402
 from vibirding.tools.log_read import ReadLogTool  # noqa: E402
@@ -415,7 +417,12 @@ def main() -> int:
 
 def _real_log_count() -> int:
     """Row count of the development observation schema — pollution guard."""
-    return len(Log().query())
+    engine = build_engine()
+    try:
+        with engine.connect() as connection:
+            return connection.execute(select(func.count()).select_from(ObservationRow)).scalar_one()
+    finally:
+        engine.dispose()
 
 
 if __name__ == "__main__":

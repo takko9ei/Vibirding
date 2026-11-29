@@ -74,6 +74,7 @@ export const apiClient = {
   createObservations(input: ObservationCreateRequest): Promise<BatchWriteResult> {
     return request('/api/observations', {
       method: 'POST',
+      signal: AbortSignal.timeout(30_000),
       ...jsonBody(input),
     })
   },

@@ -354,6 +354,7 @@ class ObservationCreateRequest(BaseModel):
     media_ids: list[UUID]
     observations: list[DraftObservation] = Field(min_length=1)
     confirmed: StrictBool
+    client_token: UUID | None = None
 
     @model_validator(mode="after")
     def require_original_input(self) -> "ObservationCreateRequest":
@@ -372,6 +373,7 @@ class ConfirmedBatch(BaseModel):
     observations: list[DraftObservation] = Field(min_length=1)
     confirmed: StrictBool
     user_id: UUID | None = None
+    client_token: UUID | None = None
 
     @model_validator(mode="after")
     def require_original_input(self) -> "ConfirmedBatch":
@@ -451,6 +453,7 @@ class ObservationSessionInfo(BaseModel):
 class ObservationDetail(ObservationSummary):
     """Complete management-page representation of one observation."""
 
+    version: int = Field(ge=1)
     behavior: str | None = None
     raw_note: str
     confidence: float | None = None
@@ -473,6 +476,7 @@ class ObservationUpdateRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    version: int = Field(ge=1, strict=True)
     place: str | None = None
     obs_date: date | None = None
     time_of_day: str | None = None
@@ -488,7 +492,7 @@ class ObservationUpdateRequest(BaseModel):
     def require_a_field_and_non_null_required_values(
         self,
     ) -> "ObservationUpdateRequest":
-        if not self.model_fields_set:
+        if not (self.model_fields_set - {"version"}):
             raise ValueError("at least one editable field is required")
         if "raw_note" in self.model_fields_set and self.raw_note is None:
             raise ValueError("raw_note cannot be null")

@@ -92,8 +92,10 @@ python -m alembic upgrade head
 python scripts/import_ebird_taxonomy.py
 ```
 
-Compose 启动本地 PostgreSQL，Alembic 升级至 `0003`。名录导入命令使用 `EBIRD_API_KEY`
+Compose 启动本地 PostgreSQL，Alembic 升级至 `0004`。名录导入命令使用 `EBIRD_API_KEY`
 访问 eBird，并幂等更新 PostgreSQL。运行离线验收时由脚本加载名录样例，可跳过该导入。
+`python scripts/import_ebird_taxonomy.py --dry-run` 使用相同名录下载与校验，读取本地名录并报告
+预计新增、更新和跳过的数量，全程无数据库写入。
 `DATABASE_URL` 的本机示例见 `.env.example`。
 
 **启动 Web API**。
@@ -129,12 +131,15 @@ curl.exe -F "photo=@D:\path\bird.jpg;type=image/jpeg" http://127.0.0.1:8000/api/
   "text": "原始整篇笔记",
   "media_ids": ["本批次的全部 media_id"],
   "observations": ["/api/parse 返回并经用户确认的草稿对象"],
-  "confirmed": true
+  "confirmed": true,
+  "client_token": "489cf9f4-11c2-4312-9595-de3a54bc998f"
 }
 ```
 
 只有 JSON 布尔值 `true` 会触发写入。接受确认后返回 201；`created` 列出成功记录，`failed`
 列出逐条失败原因，因此部分失败不会丢掉已经成功的记录。
+一次确认使用一个新 UUID。响应丢失或超时后，用同一令牌原样重试会返回原批次结果。同令牌携带
+不同内容返回 409。旧客户端可以省略令牌，此时每次请求独立写入。
 
 写入后可以直接读取最近记录，不经过大模型：
 
@@ -145,15 +150,16 @@ GET /api/observations/<observation_id>
 ```
 
 列表按最新记录优先，返回照片数量和缩略图 URL；详情另外返回全部照片以及该记录所属 session
-的整篇原始笔记。查询只读取 PostgreSQL，不消耗 DeepSeek、懂鸟或 eBird API 配额。
+的整篇原始笔记和当前 `version`。查询只读取 PostgreSQL，不消耗 DeepSeek、懂鸟或 eBird API 配额。
 
-管理页可以只提交需要修改的字段：
+管理页提交详情中的 `version` 和需要修改的字段：
 
 ```http
 PATCH /api/observations/<observation_id>
 Content-Type: application/json
 
 {
+  "version": 1,
   "place": "葛西临海公园",
   "obs_date": "2026-09-05",
   "count": 7,
@@ -161,7 +167,8 @@ Content-Type: application/json
 }
 ```
 
-成功返回更新后的完整详情。编辑不会改变记录 ID、创建时间、来源、session 或照片归属；不传的
+成功返回更新后的完整详情，版本加一。旧版本返回 409，请刷新记录后重新编辑。编辑不会改变
+记录 ID、创建时间、来源、session 或照片归属；不传的
 字段保持原值，可空字段传 `null` 才会被清除。
 
 删除单条记录使用：
@@ -172,6 +179,9 @@ DELETE /api/observations/<observation_id>
 
 成功返回空响应 `204 No Content`。删除 observation 不会删除它所属的 session、照片元数据或
 磁盘图片；照片只会解除与该 observation 的关联，媒体 URL 仍可访问。
+
+本地 POSIX 环境可运行 `python scripts/cleanup_orphan_media.py`，查看媒体根目录中无数据库
+引用且已过 24 小时宽限期的文件。报告包含路径、大小和原因，传入 `--apply` 才执行删除。
 
 编辑表单的物种联想直接查询本地名录：
 

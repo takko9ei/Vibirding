@@ -293,6 +293,10 @@ export function ObservationsPage({ client = apiClient }: ObservationsPageProps) 
           client={client}
           detail={dialog.target}
           onClose={() => setDialog(null)}
+          onRefresh={() => {
+            setDialog(null)
+            if (selection.current === dialog.target.observation_id) void loadDetail(dialog.target.observation_id)
+          }}
           onSave={(update) => saveObservation(dialog.target.observation_id, update)}
           open
         />

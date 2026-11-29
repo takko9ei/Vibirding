@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unicodedata
+from dataclasses import dataclass
 
 import httpx
 from pydantic import ValidationError
@@ -30,6 +31,13 @@ class TaxonomyImportError(ValueError):
 
 class TaxonomyQueryError(ValueError):
     """A local catalog search query is empty or out of bounds."""
+
+
+@dataclass(frozen=True)
+class TaxonomyImportPlan:
+    added: int
+    updated: int
+    skipped: int
 
 
 class EbirdTaxonomyAdapter:
@@ -115,6 +123,28 @@ class TaxonomyService:
     def import_entries(
         self, entries: list[SpeciesCatalogEntry]
     ) -> list[SpeciesRecord]:
+        cleaned = self._prepare_entries(entries)
+        with self._session_factory.begin() as session:
+            return SpeciesRepository(session).upsert_many(cleaned)
+
+    def plan_import(self, entries: list[SpeciesCatalogEntry]) -> TaxonomyImportPlan:
+        cleaned = self._prepare_entries(entries)
+        with self._session_factory() as session:
+            existing = {
+                (record.taxonomy_source, record.taxonomy_key): record.model_dump(exclude={"id"})
+                for record in SpeciesRepository(session).list_all()
+            }
+
+        added = updated = 0
+        for entry in cleaned:
+            current = existing.get((entry.taxonomy_source, entry.taxonomy_key))
+            if current is None:
+                added += 1
+            elif current != entry.model_dump():
+                updated += 1
+        return TaxonomyImportPlan(added=added, updated=updated, skipped=len(cleaned) - added - updated)
+
+    def _prepare_entries(self, entries: list[SpeciesCatalogEntry]) -> list[SpeciesCatalogEntry]:
         keys = [
             (entry.taxonomy_source, entry.taxonomy_key) for entry in entries
         ]
@@ -123,10 +153,7 @@ class TaxonomyService:
                 "taxonomy_source/taxonomy_key values must be unique within a batch"
             )
 
-        cleaned = [self._clean_entry(entry) for entry in entries]
-        with self._session_factory.begin() as session:
-            repository = SpeciesRepository(session)
-            return repository.upsert_many(cleaned)
+        return [self._clean_entry(entry) for entry in entries]
 
     def resolve_many(
         self, lookups: list[SpeciesLookup]

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timezone
+from hashlib import sha256
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -41,6 +43,10 @@ class BatchMediaConflictError(BatchMediaError):
     """One or more media objects already belong to another session."""
 
 
+class BatchTokenConflictError(ValueError):
+    """The confirmation token already belongs to a different payload."""
+
+
 class _BatchItemError(ValueError):
     """One draft cannot be persisted, but sibling drafts may continue."""
 
@@ -65,19 +71,31 @@ class BatchWriteService:
         created: list[CreatedObservation] = []
         failed: list[FailedObservation] = []
         session_id = self._id_factory()
+        confirmation_hash = None
+        if batch.client_token is not None:
+            payload = batch.model_dump(mode="json", exclude={"client_token"})
+            confirmation_hash = sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
         with self._session_factory.begin() as session:
-            photo_repository = PhotoRepository(session)
-            photos_by_id = photo_repository.lock_many(batch.media_ids)
-            self._validate_media(batch.media_ids, photos_by_id)
-
             session_repository = SessionRepository(session)
-            session_row = session_repository.create(
+            session_row, new_session = session_repository.create_or_get(
                 session_id=session_id,
                 created_at=self._now(),
                 raw_text=batch.raw_text,
                 user_id=batch.user_id,
+                client_token=batch.client_token,
+                confirmation_hash=confirmation_hash,
             )
+            if not new_session:
+                if session_row.confirmation_hash != confirmation_hash:
+                    raise BatchTokenConflictError(
+                        "client_token was already used for a different confirmation"
+                    )
+                return BatchWriteResult.model_validate(session_row.confirmation_result)
+
+            photo_repository = PhotoRepository(session)
+            photos_by_id = photo_repository.lock_many(batch.media_ids)
+            self._validate_media(batch.media_ids, photos_by_id)
             photo_repository.assign_session(
                 [photos_by_id[photo_id] for photo_id in batch.media_ids],
                 session_id,
@@ -114,14 +132,9 @@ class BatchWriteService:
                         )
                     )
 
-            status = self._status(len(created), len(failed))
-            session_repository.set_status(session_row, status)
-
-        return BatchWriteResult(
-            session_id=session_id,
-            created=created,
-            failed=failed,
-        )
+            result = BatchWriteResult(session_id=session_id, created=created, failed=failed)
+            session_repository.finish(session_row, self._status(len(created), len(failed)), result)
+            return result
 
     @staticmethod
     def _validate_confirmation(batch: ConfirmedBatch) -> None:

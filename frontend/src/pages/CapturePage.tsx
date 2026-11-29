@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { apiClient, type ApiClient } from '../api/client.ts'
-import type { BatchWriteResult, DraftObservation, ObservationSummary, ParseResult } from '../api/types.ts'
+import { ApiError, apiClient, type ApiClient } from '../api/client.ts'
+import type { BatchWriteResult, DraftObservation, ObservationCreateRequest, ObservationSummary, ParseResult } from '../api/types.ts'
 import { DraftCard } from '../components/DraftCard.tsx'
 import { NoteEditor } from '../components/NoteEditor.tsx'
 import { PhotoGrid, type LocalPhoto } from '../components/PhotoGrid.tsx'
@@ -43,6 +43,16 @@ function localId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
 }
 
+function confirmationToken(): string {
+  if (crypto.randomUUID) return crypto.randomUUID()
+  // randomUUID is unavailable on non-local HTTP origins, but getRandomValues is available.
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
+}
+
 function uniqueSuccessfulMedia(photos: LocalPhoto[]): string[] {
   return [
     ...new Set(
@@ -61,6 +71,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
   const [warnings, setWarnings] = useState<string[]>([])
   const [parseError, setParseError] = useState<string | null>(null)
   const [confirmError, setConfirmError] = useState<string | null>(null)
+  const [pendingConfirmation, setPendingConfirmation] = useState<ObservationCreateRequest | null>(null)
   const [previewIsStale, setPreviewIsStale] = useState(false)
   const [result, setResult] = useState<BatchWriteResult | null>(null)
   const [recentQuery, setRecentQuery] = useState<RecentQuery | null>(null)
@@ -80,9 +91,9 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
   const mediaIds = useMemo(() => uniqueSuccessfulMedia(photos), [photos])
   const uploadsPending = photos.some((photo) => photo.status === 'uploading')
   const workflowPending = phase === 'parsing' || phase === 'confirming' || recentQuery?.status === 'loading'
-  const inputLocked = workflowPending || phase === 'result'
+  const inputLocked = workflowPending || phase === 'result' || pendingConfirmation !== null
   const hasInput = text.trim().length > 0 || mediaIds.length > 0
-  const canParse = hasInput && !uploadsPending && !workflowPending && phase !== 'result'
+  const canParse = hasInput && !uploadsPending && !inputLocked
   const queryLimit = photos.length === 0 ? recentLimit(text) : null
   const canConfirm = phase === 'preview' && !previewIsStale && !uploadsPending && drafts.length > 0
   const assignedMedia = new Set(drafts.flatMap((draft) => draft.photo_ids))
@@ -227,21 +238,28 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
 
   async function confirmWrite() {
     if (!canConfirm) return
+    const request: ObservationCreateRequest = pendingConfirmation ?? {
+      text,
+      media_ids: mediaIds,
+      observations: drafts,
+      confirmed: true,
+      client_token: confirmationToken(),
+    }
+    setPendingConfirmation(request)
     setPhase('confirming')
     setConfirmError(null)
     try {
-      const writeResult = await client.createObservations({
-        text,
-        media_ids: mediaIds,
-        observations: drafts,
-        confirmed: true,
-      })
+      const writeResult = await client.createObservations(request)
+      setPendingConfirmation(null)
       setResult(writeResult)
       setPhase('result')
     } catch (error) {
-      setConfirmError(
-        `${errorMessage(error)} 写入请求不会自动重试，以免产生重复记录；请确认后再手动尝试。`,
-      )
+      if (error instanceof ApiError && [400, 404, 409, 422].includes(error.status)) {
+        setPendingConfirmation(null)
+        setConfirmError(errorMessage(error))
+      } else {
+        setConfirmError('这批记录可能已提交。请在本页重试确认写入，系统会核对同一批次。')
+      }
       setPhase('preview')
     }
   }
@@ -383,7 +401,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
               <div className="draft-list">
                 {drafts.map((draft, index) => (
                   <DraftCard
-                    disabled={workflowPending}
+                    disabled={inputLocked}
                     draft={draft}
                     index={index}
                     key={draft.client_draft_id}
@@ -395,7 +413,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
 
               {confirmError && (
                 <div className="error-box" role="alert">
-                  <strong>写入失败</strong>
+                  <strong>{pendingConfirmation ? '暂未收到写入结果' : '写入失败'}</strong>
                   <span>{confirmError}</span>
                 </div>
               )}
@@ -411,7 +429,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
                 <div className="confirm-bar__actions">
                   <button
                     className="button button--secondary"
-                    disabled={workflowPending}
+                    disabled={inputLocked}
                     onClick={() => document.getElementById('observation-note')?.focus()}
                     type="button"
                   >
@@ -423,7 +441,8 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
                     onClick={confirmWrite}
                     type="button"
                   >
-                    {phase === 'confirming' ? '正在写入…' : `确认写入 ${drafts.length} 条`}
+                    {phase === 'confirming' ? '正在写入…' :
+                      pendingConfirmation ? '重试确认写入' : `确认写入 ${drafts.length} 条`}
                   </button>
                 </div>
               </div>

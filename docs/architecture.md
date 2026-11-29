@@ -15,8 +15,8 @@
 已经替换 JSONL 持久化，并保留 v1 单条 CLI、工具契约与离线 eval 基线。
 
 **2.1–2.6 和 3.1–3.12 已完成并提交。** 3.12 随 PR #1 合并至 `v2`，合并提交
-`622401d` 是第 4 步复验基线。**当前为第 4 步发布候选收口，待 Muse 审查。**
-本步只同步文档、复跑离线验收、核查发布卫生并记录待决项。发布证据与残余缺口见
+`622401d` 是第 4 步复验基线，`5ac62b3` 为已标记的 `v2.0`。**当前为 v2 遗留项收尾切片。**
+在 `codex/v2-wrapup` 逐项处理 W1–W7，跑完离线验收后把工作区交给 Muse 审查和提交。发布证据与残余缺口见
 [发布候选报告](handover/DEVELOPMENT_STATUS.md)。
 
 **不迁移旧数据。** v1 真实 `data/` 为空；这次是 schema migration，不是数据 migration。
@@ -147,7 +147,9 @@ Vibirding/
 │   ├── tsconfig*.json
 │   └── vite.config.ts                    # `/api`、`/media` 开发代理
 ├── evals/                                # 保留 v1 eval，后续新增 v2 用例
-└── scripts/                              # 开发期自检与冒烟脚本
+└── scripts/                              # 开发期自检、冒烟与本地维护
+    ├── import_ebird_taxonomy.py           # 名录导入及预演
+    └── cleanup_orphan_media.py            # 孤儿媒体预演及清理
 ```
 
 ---
@@ -278,6 +280,7 @@ ConfirmedBatch
   observations: list[DraftObservation]
   confirmed: bool
   user_id: UUID | None
+  client_token: UUID | None
 
 CreatedObservation
   client_draft_id / observation_id
@@ -304,6 +307,7 @@ ObservationCreateRequest
   media_ids: list[UUID]
   observations: list[DraftObservation]
   confirmed: StrictBool
+  client_token: UUID | None
 
 ObservationSummary
   observation_id / timestamp / species_label / species_id / count
@@ -316,7 +320,7 @@ ObservationSessionInfo
   session_id / created_at / raw_text / status
 
 ObservationDetail extends ObservationSummary
-  behavior / raw_note / confidence / source / flags
+  version / behavior / raw_note / confidence / source / flags
   photos[] / session
 
 ObservationListResponse
@@ -336,7 +340,7 @@ SpeciesSearchResponse
 ### 4.3 PostgreSQL 表设计
 
 第 1 步创建 `observations` 及数据库基础设施。2.3 的 `0002` 引入 `species`，2.4 的
-`0003` 引入 `sessions`、`photos` 和批次关联。当前迁移 head 为 `0003`。
+`0003` 引入 `sessions`、`photos` 和批次关联。收尾切片的迁移 head 为 `0004`。
 
 | 表 | 阶段 | 关键字段与约束 |
 | --- | --- | --- |
@@ -352,6 +356,11 @@ SpeciesSearchResponse
 第 2.4 步再给 `observations` 增加可空 `session_id` 外键；v1 CLI 创建的旧式单条记录继续为
 NULL。`photos` 行代表已经由上传阶段保存到文件系统的媒体元数据；2.4 只认领和关联这些行，
 不读取、复制或删除 `storage_path` 对应文件。
+
+`0004` 给 `sessions` 增加可空的 `client_token UUID UNIQUE`、`confirmation_hash TEXT` 和
+`confirmation_result JSONB`，给 `observations` 增加 `version INTEGER NOT NULL DEFAULT 1`，
+约束版本为正数。已有观测和新建观测从 1 开始，旧批次令牌字段为空。回退到 `0003` 保留原有
+业务数据及关系，移除令牌、确认响应快照和版本字段。
 
 第 1 步数据库技术栈固定为 **SQLAlchemy 2.x + Alembic + psycopg 3**。应用和测试均从
 `DATABASE_URL` 建立同步连接；本地 Docker 使用独立的 `vibirding` 数据库。Alembic 是 schema
@@ -478,6 +487,7 @@ PhotoPreprocessService.preprocess(
 ```python
 EbirdTaxonomyAdapter.fetch_entries() -> list[SpeciesCatalogEntry]
 TaxonomyService.import_entries(entries) -> list[SpeciesRecord]
+TaxonomyService.plan_import(entries) -> TaxonomyImportPlan
 TaxonomyService.resolve_many(lookups) -> list[TaxonomyResolution]
 DryRunMatchingService.plan(
     drafts: list[DraftObservation],
@@ -490,6 +500,10 @@ DryRunMatchingService.plan(
 - 物种名录导入允许更新名称和 aliases，但 `(taxonomy_source, taxonomy_key)` 对应的内部 UUID
   保持不变；同一导入批次出现重复外部 key 时整批拒绝。正式导入入口为
   `python scripts/import_ebird_taxonomy.py`，使用分批 PostgreSQL upsert，避免逐条提交。
+- 导入 CLI 的 `--dry-run` 使用同一 eBird 下载、解析、重复键校验和别名清理路径，只读取名录。
+  `TaxonomyImportPlan` 报告 `added`、`updated`、`skipped`。相同外部键比较规范中文名、
+  科学名和整理后的 aliases，完全相同的物种归为跳过。非 species 条目仍在解析时过滤，
+  不计入三项。预演结果以读取时的数据库快照为准。
 - 文本草稿和已识别照片分别解析为 `species_id`。照片只有在该 ID 恰好对应一条文本草稿时
   才输出 matched；没有文本草稿为 unmatched；对应多条文本草稿为 ambiguous。
 - 同种多张照片分别指向同一 `client_draft_id`；数量仍以文本为准，dry-run 不读取照片数量。
@@ -552,7 +566,7 @@ POST   /api/parse
        {text, media_ids[]} -> {draft_observations[], unmatched_photos[], warnings[], job_status}
 
 POST   /api/observations
-       {text, media_ids[], observations[], confirmed} -> {session_id, created[], failed[]}
+       {text, media_ids[], observations[], confirmed, client_token?} -> {session_id, created[], failed[]}
 
 GET    /api/observations?limit=&place=&species=&date_from=&date_to=
 GET    /api/observations/{id}
@@ -596,6 +610,13 @@ multipart field: photo
   空文件或伪 JPEG 返回 400，超过上限返回 413；失败不得留下临时文件或 photos 行。
 - 文件系统与 PostgreSQL 无法共享事务：文件写成功而 DB 发生不可恢复错误时可能留下哈希命名
   的孤儿文件，后续清理任务可安全识别；不得声称数据库 rollback 能删除文件。
+- `python scripts/cleanup_orphan_media.py` 递归扫描 `config.MEDIA_DIR`，仅报告路径、字节数和
+  判定理由。所有 `photos` 行都保护其存储路径和根目录内的哈希文件名，包括尚未归属或已
+  解除观测关联的照片。仅无引用、距最近内容或元数据变更至少 24 小时的普通文件可列为候选。
+- 显式传 `--apply` 才删除。脚本用 POSIX 目录文件描述符扫描和删除，拒绝符号链接作为根目录，
+  跳过子目录和文件中的符号链接及其他特殊文件。删除前重新核对文件身份与时间。
+- 上传事务在发布哈希文件之前获取 PostgreSQL 共享事务级 advisory lock，清理执行使用同一个
+  锁的排他模式，获取后再读取引用和删除。上传之间仍可并发，清理不会与正在发布的文件竞争。
 
 ### 6.10 第 3.2 步 FastAPI 解析预览契约
 
@@ -637,12 +658,14 @@ POST /api/observations
     "media_ids": list[UUID],
     "observations": list[DraftObservation],
     "confirmed": StrictBool,
+    "client_token": UUID | None,
 }
 -> 201 BatchWriteResult
 ```
 
 - HTTP 使用独立 `ObservationCreateRequest`，禁止额外字段且不暴露预留的 `user_id`；路由只负责
-  将 `text` 映射为内部 `ConfirmedBatch.raw_text` 并调用 `BatchWriteService.confirm()`，不得在
+  将 `text` 映射为内部 `ConfirmedBatch.raw_text`、传递 `client_token` 并调用
+  `BatchWriteService.confirm()`，不得在
   API 层复制事务或照片归属规则。
 - `confirmed` 必须是 JSON 布尔值 `true`；`false` 返回 400，字符串 `"true"` / `"yes"` 等
   宽松真值返回 422。未明确确认时不得创建 session、observation 或媒体关联。
@@ -658,8 +681,12 @@ POST /api/observations
   草稿字段，照片关联到同一 session 和对应 observation；本切片不删除媒体文件。
 - `create_app(session_factory=None, media_dir=None, parse_service=None, batch_service=None)` 允许
   HTTP 测试注入固定时间/ID 的写入服务；正式应用直接用同一个 session factory 构造默认
-  `BatchWriteService`。该 POST 有副作用，不承诺无 idempotency key 的自动重试安全，前端后续
-  必须在提交期间禁用重复点击。
+  `BatchWriteService`。旧调用可以省略令牌或传 null，此时每次请求独立写入，客户端不可用其重试。
+- 令牌对应一次确认。服务端以 `sessions.client_token` 唯一约束在同一事务内竞争令牌，再认领媒体
+  和写入记录。提交时将结构化请求（除令牌）的按键排序 JSON 的 SHA-256 与完整
+  `BatchWriteResult` 一同保存。相同令牌、相同载荷重放原 201 结果，包括部分或全部失败项；
+  之后编辑或删除观测也不改变该历史响应。同令牌改载荷返回 409。事务失败会释放令牌，
+  后续可安全重试。不同令牌遵循普通写入及照片归属规则。
 
 ### 6.12 第 3.4 步 FastAPI 观测读取契约
 
@@ -686,7 +713,8 @@ GET /api/observations/{observation_id}
 - `ObservationSummary` 只提供管理列表所需字段；`species` 数据库兼容列对外命名为
   `species_label`。`photo_count` 是关联照片数，`thumbnail_url` 取按内容哈希稳定排序后的首张
   照片；没有照片时分别为 0 / null。
-- 详情补充单条 `raw_note`、behavior/confidence/source/flags、全部关联照片和可空 session。
+- 详情补充单条 `raw_note`、behavior/confidence/source/flags、当前正整数 `version`、全部关联
+  照片和可空 session。
   session 只公开 ID、创建时间、整篇 `raw_text` 和状态；v1 单条记录返回 `session=null`。
 - 照片只公开 `media_id`、`/media/<hash>.jpg` URL、原始文件名、MIME 和大小；不得泄露
   `storage_path`、候选 provider 字段、session/observation 外键或 `user_id`。照片按
@@ -703,13 +731,14 @@ Content-Type: application/json
 ObservationUpdateRequest
 -> 200 ObservationDetail
 -> 404  # observation 或请求引用的 species_id 不存在
+-> 409  # 编辑版本不符
 -> 422  # 空补丁、未知/不可编辑字段、字段类型或日期格式错误
 ```
 
 - 请求是局部更新：省略字段保持原值；显式 JSON `null` 清空对应可空字段。允许编辑
   `place`、`obs_date`、`time_of_day`、`species_label`、`species_id`、`count`、`behavior`、
   `raw_note`、`confidence`、`flags`。`raw_note` 和 `flags` 不可为 null，但可分别为空字符串和
-  空列表；请求至少包含一个允许字段。
+  空列表；请求必须带从详情读到的正整数 `version`，并至少包含一个允许编辑的字段。
 - 不允许通过此端点修改 `observation_id`、`timestamp`、`source`、`session`、照片、`user_id`
   或 `sequence_no`；额外字段统一返回 422。3.5 不上传、转移、解除关联或删除媒体文件。
 - `obs_date` 非 null 时必须是 ISO `YYYY-MM-DD`，落库继续保存同格式文本。`species_id` 非 null
@@ -718,7 +747,8 @@ ObservationUpdateRequest
   展示文字并自动清空原 `species_id`；只要提交非 null `species_id`，该 ID 就是物种真值，
   展示文字统一采用名录行的规范中文名，即使请求同时给了其他 label；显式提交
   `species_id=null` 只清除规范化关联，`species_label` 是否改变仍由请求决定。
-- 服务在一个数据库事务内用行锁读取并更新目标记录；失败不产生部分字段更新。成功后返回与
+- 服务在一个数据库事务内用行锁读取并核对版本，版本不符返回 409「记录已更新，请刷新」。
+  成功时和业务字段一起递增版本并提交；失败不产生部分字段更新。成功后返回与
   3.4 完全相同的 `ObservationDetail`，其中照片和 session 只读回显，记录的 `timestamp`、
   `sequence_no` 及列表顺序保持不变。该端点不调用 LLM/懂鸟/eBird 网络。
 
@@ -797,6 +827,8 @@ v1 CLI 的单条 `append_log` 权限闸仍保留，不能用“Web 有确认按�
   高注意力操作，柔紫表示辅助状态。状态必须同时有文字或图标，不能只靠颜色表达。
 - 所有可操作控件保留明显键盘焦点；移动端点击区域约 44px，输入字号不小于 16px；关键能力
   不得只在 hover 时出现。
+- 可复跑验收以 `<=560px` 的可见操作目标宽、高均至少 44 CSS px 为准。2–3px 边框和
+  10–16px 圆角检查主要容器和主按钮，圆形图标、胶囊标签和全宽移动详情层使用各自形状。
 
 ### 8.2 全局框架与页面数量
 
@@ -807,6 +839,9 @@ v2 Web **固定两个页面**，不增加 Dashboard、登录、设置或独立�
 
 PC 端使用顶部导航以给内容保留最大宽度：左侧为鸟形品牌标识和 `VIBIRDING`，中间是两个
 页面入口，右侧只保留轻量帮助/项目信息入口。只有两个导航项时不得引入常驻左侧栏。
+鸟形标识使用内联 SVG。右侧「帮助」在当前页打开共享 Modal，说明项目定位、v2.0 版本、
+PostgreSQL 与本地媒体存储、确认写入边界及解析使用的 DeepSeek 和懂鸟。提供显式关闭按钮，
+支持 Escape 和焦点回归。
 
 移动端沿用同一顶部框架：品牌位于第一行，两个页面入口换到第二行并保持可见；不隐藏为汉堡
 菜单。路由只对应上述两个页面，详情、编辑、删除确认和写入结果都是页面内状态。
@@ -859,6 +894,8 @@ PC 端使用顶部导航以给内容保留最大宽度：左侧为鸟形品牌�
   局部横向滚动。
 - 实现验收至少覆盖 1024px、736px 和 360px；三个宽度均不得出现页面级横向溢出、文本遮挡、
   操作按钮被裁切或必须依靠 hover 才能完成的流程。
+- 浏览器检查用长中文和无空格字符串覆盖物种、地点、文件名和备注，正文换行且相邻操作仍可达。
+  宽屏两栏比例容许 ±2 个百分点的 CSS 像素舍入及宽度差异。
 
 ### 8.6 前端组件边界
 
@@ -903,10 +940,12 @@ React 实现应以共享设计 token 和可复用业务组件表达上述设计�
   `media_ids` 中供审计，并在确认区明确计数。
 - 只有草稿预览状态显示“确认写入 N 条”主操作；点击这一明确操作后才向
   `POST /api/observations` 发送原始 text、全部成功 media IDs、当前编辑后的 observations 和
-  `confirmed: true`。写入期间禁用再次确认；成功响应后用结果面板替换草稿，分别显示 created 与
+  `confirmed: true`、`client_token`。写入期间禁用再次确认；成功响应后用结果面板替换草稿，分别显示 created 与
   failed，覆盖 completed、partial 和 failed 三种结果，不把部分失败伪装成整体成功。
-- 上传、parse 和 confirm 的错误都在对应区域持久显示可恢复提示，不能只用瞬时 toast。由于确认
-  API 无 idempotency key，网络结果不明确时不得自动重试写入；保留草稿并让用户自行决定下一步。
+- 上传、parse 和 confirm 的错误都在对应区域持久显示可恢复提示，不能只用瞬时 toast。首次确认
+  生成 UUID 并保存本页内的请求快照。网络中断、30 秒请求超时或无法判定是否提交的响应保留快照并暂时
+  禁用输入和草稿修改，用户显式点击「重试确认写入」时原样重发。确认成功或收到明确拒绝后
+  清除快照。离开或刷新页面会结束该页面的确认上下文。
 - 组件边界至少拆为 `NoteEditor`、`PhotoGrid`、`DraftCard` 和 `WriteResultPanel`；页面负责状态编排，
   API client 继续只负责 HTTP。前端测试通过可注入的 client 覆盖纯文本、纯照片、混合、上传失败、
   parse 失败重试、草稿/照片编辑、显式确认、部分成功和 pending 防重复提交。
@@ -929,6 +968,8 @@ React 实现应以共享设计 token 和可复用业务组件表达上述设计�
 - 保存按钮只调用一次 `PATCH /api/observations/{id}` 并在 pending 时禁用重复提交；失败时保留
   编辑内容和持久错误，成功后关闭对话框、更新详情，并按当前筛选重新加载列表，避免编辑后仍显示
   已不符合筛选条件的记录。编辑不得修改 source、session、照片、记录 ID 或时间戳。
+- PATCH 使用打开表单时读取的版本。收到 409 显示「记录已更新，请刷新」，保留表单内容并禁用
+  再提交，提供「刷新记录」。该操作读取最新详情及版本、关闭旧表单，用户可重新打开编辑。
 - 删除按钮先打开包含目标物种/记录信息的明确二次确认对话框；只有其中的破坏性确认按钮调用
   `DELETE /api/observations/{id}`，pending 时防重复。失败时对话框保留并显示可重试错误；成功后
   关闭详情、显示页面内成功信息，并按当前筛选刷新列表。前端不得声称照片或 session 被删除。
@@ -944,12 +985,16 @@ React 实现应以共享设计 token 和可复用业务组件表达上述设计�
 
 ## 9. 测试与验收
 
+S4 的离线自检在零环境变量下运行，针对上传和轮询用例同时注入凭证夹具和 HTTP 响应。
+缺凭证用例保留真实校验分支，并验证发起网络请求前即返回失败。
+
 ### 第 1 步 PostgreSQL
 
 - Docker 本地 PostgreSQL 能创建 schema 并执行 migration。
 - 数据库驱动使用 psycopg 3；migration 使用 Alembic，`alembic upgrade head` 是本地建表入口。
 - `append_log` / `read_log` 的现有工具契约不变；CLI 不需改成交付入口以外的形态。
 - 每个 eval 用例使用独立临时 schema，结束后删除；不能污染开发 schema，也不能依赖 JSONL。
+- v1 eval 的防污染检查只查询开发库观测行数。隔离用例仍通过真实 Log 写入和读回当前 schema。
 - v1 离线 eval 仍为 **13/13**；现有离线自检全部通过。
 - 覆盖 UUID、`flags JSONB`、空库、子串查询、日期范围、事务失败等存储测试。
 
@@ -1012,8 +1057,8 @@ React 实现应以共享设计 token 和可复用业务组件表达上述设计�
 本文把需求落实为当前契约；如果二者发生冲突，先按需求修正本文，禁止靠对话临时改号。
 `STATUS.md` 只记录本表的执行结果，README 只提供使用说明，二者都不能另立开发顺序。
 
-3.12 已合并，当前只执行 **第 4 步发布候选收口**。Muse 审查并提交候选文档后，
-由用户确认最终提交及 tag、部署等发布动作。
+第 4 步已标记 `v2.0`，当前只执行 **v2 遗留项收尾切片**。切片内按 W1–W7 顺序逐项复现、
+修复与验证，统一交给 Muse 审查和提交。
 
 | 切片 | 状态 / 后续次序 | 只做什么 | 完成与停止条件 |
 | --- | --- | --- | --- |
@@ -1037,7 +1082,8 @@ React 实现应以共享设计 token 和可复用业务组件表达上述设计�
 | 3.10 React 输入流程 | 已完成并提交 | 接入上传、parse、草稿编辑、照片归属、确认写入和部分成功展示。 | 纯文本/纯照片/混合、loading、错误重试和防重复提交通过。 |
 | 3.11 React 管理流程 | 已完成并提交（`c5d3dbc`） | 接入筛选、列表、详情、物种联想、编辑和二次确认删除。 | 空态/失败/编辑/删除与媒体展示可用。 |
 | 3.12 前端总体验收 | 已合并（PR #1，`622401d`） | 两页真实联调、键盘/触控/响应式验收，修复可复现的状态问题，并补齐 §8.3 最近 N 条只读查询。 | 真实浏览器核心流程通过，1024/736/360px 无页面横向溢出。前端 25/25、离线 13/13 与 6/6、API 37/37。 |
-| 4 v2 收尾发布 | **候选复验完成，待 Muse 审查** | 同步文档、运行完整离线回归、核查 Git 卫生并记录候选提交及缺口。 | [发布候选报告](handover/DEVELOPMENT_STATUS.md) 留存命令、结果和待决处置。Muse 审查提交后，由用户确认 `v2.0` tag 目标。 |
+| 4 v2 收尾发布 | 已完成（`5ac62b3`，`v2.0`） | 同步文档、运行完整离线回归、核查 Git 卫生并记录缺口。 | [发布候选报告](handover/DEVELOPMENT_STATUS.md) 留存命令、结果和待决处置。 |
+| v2 遗留项收尾 | **工作区复验通过，待 Muse 审查** | W1 品牌与帮助、W2 视觉验收、W3 写入重试与编辑冲突、W4 名录预演、W5 媒体清理、W6 S4 离线自检、W7 Git 忽略。 | 逐项留存复现和修复证据，全量离线回归通过，工作区交 Muse 审查。 |
 
 ---
 
@@ -1046,5 +1092,6 @@ React 实现应以共享设计 token 和可复用业务组件表达上述设计�
 1. 不改的东西不要碰；一次一个模块、一个可验收切片。
 2. 接口或数据结构变化先改本文，并将取舍以三行体写入 `DECISIONS.md`。
 3. 任何核心改动后必须跑相关离线自检；存储和 agent 改动必须跑 v1 eval。
+4. 本地凭据文件 `credentials.json`、`credentials-*.json` 在任意目录均由 Git 忽略。
 4. 真实 API 与带图测试消耗配额，默认不用它们替代离线回归。
 5. 不提前引入框架、抽象或 agent；能用明确服务和工具解决的，不上子 agent。

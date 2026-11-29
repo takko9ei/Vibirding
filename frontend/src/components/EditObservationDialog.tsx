@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ApiClient } from '../api/client.ts'
+import { ApiError, type ApiClient } from '../api/client.ts'
 import type {
   ObservationDetail,
   ObservationUpdateRequest,
@@ -12,6 +12,7 @@ interface EditObservationDialogProps {
   detail: ObservationDetail | null
   client: ApiClient
   onClose: () => void
+  onRefresh: () => void
   onSave: (update: ObservationUpdateRequest) => Promise<void>
 }
 
@@ -70,6 +71,7 @@ export function EditObservationDialog({
   detail,
   client,
   onClose,
+  onRefresh,
   onSave,
 }: EditObservationDialogProps) {
   const [values, setValues] = useState<EditValues>(() => detail ? fromDetail(detail) : emptyValues)
@@ -79,6 +81,7 @@ export function EditObservationDialog({
   const [speciesError, setSpeciesError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const [versionConflict, setVersionConflict] = useState(false)
   const searchRequest = useRef(0)
 
   useEffect(() => {
@@ -117,7 +120,7 @@ export function EditObservationDialog({
   }
 
   async function submit() {
-    if (saving) return
+    if (saving || versionConflict || !detail) return
     setSaving(true)
     setSaveError(null)
     const flags = values.flags
@@ -125,6 +128,7 @@ export function EditObservationDialog({
       .map((flag) => flag.trim())
       .filter(Boolean)
     const patch: ObservationUpdateRequest = {
+      version: detail.version,
       place: nullable(values.place),
       obs_date: nullable(values.obsDate),
       time_of_day: nullable(values.timeOfDay),
@@ -140,7 +144,11 @@ export function EditObservationDialog({
       await onSave(patch)
       onClose()
     } catch (error) {
-      setSaveError(message(error))
+      if (error instanceof ApiError && error.status === 409) {
+        setVersionConflict(true)
+      } else {
+        setSaveError(message(error))
+      }
     } finally {
       setSaving(false)
     }
@@ -246,16 +254,17 @@ export function EditObservationDialog({
           <textarea disabled={saving} onChange={(event) => update('rawNote', event.target.value)} rows={4} value={values.rawNote} />
         </label>
 
-        {saveError && (
+        {(versionConflict || saveError) && (
           <div className="error-box edit-form__full" role="alert">
             <strong>保存失败</strong>
-            <span>{saveError}</span>
+            <span>{versionConflict ? '记录已更新，请刷新' : saveError}</span>
           </div>
         )}
 
         <div className="dialog__actions edit-form__full">
           <button className="button button--secondary" disabled={saving} onClick={onClose} type="button">取消</button>
-          <button className="button button--primary" disabled={saving} type="submit">
+          {versionConflict && <button className="button button--secondary" onClick={onRefresh} type="button">刷新记录</button>}
+          <button className="button button--primary" disabled={saving || versionConflict} type="submit">
             {saving ? '正在保存…' : '保存修改'}
           </button>
         </div>

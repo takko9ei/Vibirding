@@ -152,7 +152,7 @@ with TemporaryDirectory(prefix="vibirding-observation-delete-") as temp_dir:
             check("204 响应体为空", deleted.content == b"")
             check("204 不发送 JSON Content-Type", "content-type" not in deleted.headers)
             check("删除后详情返回 404", client.get(f"/api/observations/{target_id}").status_code == 404)
-            check("删除后编辑返回 404", client.patch(f"/api/observations/{target_id}", json={"count": 9}).status_code == 404)
+            check("删除后编辑返回 404", client.patch(f"/api/observations/{target_id}", json={"version": 1, "count": 9}).status_code == 404)
             check("重复删除返回 404", client.delete(f"/api/observations/{target_id}").status_code == 404)
 
             listed_ids = [

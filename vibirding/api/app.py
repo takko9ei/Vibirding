@@ -38,6 +38,7 @@ from ..services.batch import (
     BatchConfirmationError,
     BatchMediaConflictError,
     BatchMediaNotFoundError,
+    BatchTokenConflictError,
     BatchWriteService,
 )
 from ..services.matching import DryRunMatchingService
@@ -54,6 +55,7 @@ from ..services.observations import (
     ObservationQueryError,
     ObservationReadService,
     ObservationSpeciesNotFoundError,
+    ObservationVersionConflictError,
 )
 from ..services.parse import (
     PhotoPreprocessError,
@@ -199,7 +201,7 @@ def create_app(
             },
             status.HTTP_404_NOT_FOUND: {"description": "Media not found"},
             status.HTTP_409_CONFLICT: {
-                "description": "Media already belongs to another session"
+                "description": "Media already belongs to another session or confirmation token payload differs"
             },
         },
     )
@@ -211,6 +213,7 @@ def create_app(
             media_ids=request.media_ids,
             observations=request.observations,
             confirmed=request.confirmed,
+            client_token=request.client_token,
         )
         try:
             return active_batch_service.confirm(batch)
@@ -219,7 +222,7 @@ def create_app(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=str(exc),
             ) from exc
-        except BatchMediaConflictError as exc:
+        except (BatchMediaConflictError, BatchTokenConflictError) as exc:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=str(exc),
@@ -277,7 +280,8 @@ def create_app(
         responses={
             status.HTTP_404_NOT_FOUND: {
                 "description": "Observation or species not found"
-            }
+            },
+            status.HTTP_409_CONFLICT: {"description": "Observation version does not match"},
         },
     )
     def update_observation(
@@ -292,6 +296,11 @@ def create_app(
         except (ObservationNotFoundError, ObservationSpeciesNotFoundError) as exc:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
+                detail=str(exc),
+            ) from exc
+        except ObservationVersionConflictError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
                 detail=str(exc),
             ) from exc
 

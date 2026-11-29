@@ -35,6 +35,8 @@ traces/
 # Credential material (never commit)
 *.pem
 *.key
+credentials.json
+credentials-*.json
 
 # Tool-specific local settings
 .claude/settings.local.json

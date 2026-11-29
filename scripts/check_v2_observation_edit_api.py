@@ -140,6 +140,7 @@ with TemporaryDirectory(prefix="vibirding-observation-edit-") as temp_dir:
             updated = client.patch(
                 f"/api/observations/{first_id}",
                 json={
+                    "version": baseline["version"],
                     "place": "葛西临海公园",
                     "obs_date": "2026-09-05",
                     "time_of_day": "黄昏",
@@ -172,56 +173,64 @@ with TemporaryDirectory(prefix="vibirding-observation-edit-") as temp_dir:
 
             cleared = client.patch(
                 f"/api/observations/{first_id}",
-                json={"place": None, "behavior": None, "confidence": None},
+                json={"version": payload["version"], "place": None, "behavior": None, "confidence": None},
             )
             check("显式 null 可清空可空字段", cleared.status_code == 200 and cleared.json()["place"] is None and cleared.json()["behavior"] is None and cleared.json()["confidence"] is None)
             check("省略字段保持原值", cleared.json()["count"] == 7 and cleared.json()["raw_note"] == "编辑后的单条原文")
 
             label_only = client.patch(
                 f"/api/observations/{first_id}",
-                json={"species_label": "不确定的水鸟"},
+                json={"version": cleared.json()["version"], "species_label": "不确定的水鸟"},
             )
             check("只改物种文字会清除旧 species_id", label_only.status_code == 200 and label_only.json()["species_label"] == "不确定的水鸟" and label_only.json()["species_id"] is None)
 
             id_only = client.patch(
                 f"/api/observations/{first_id}",
-                json={"species_id": str(grey.id)},
+                json={"version": label_only.json()["version"], "species_id": str(grey.id)},
             )
             check("只给 species_id 自动采用规范中文名", id_only.status_code == 200 and id_only.json()["species_id"] == str(grey.id) and id_only.json()["species_label"] == "灰喜鹊")
             id_with_null_label = client.patch(
                 f"/api/observations/{first_id}",
-                json={"species_id": str(cormorant.id), "species_label": None},
+                json={"version": id_only.json()["version"], "species_id": str(cormorant.id), "species_label": None},
             )
             check("非空 species_id 配空标签仍回填规范名", id_with_null_label.status_code == 200 and id_with_null_label.json()["species_label"] == "普通鸬鹚")
             unlink = client.patch(
-                f"/api/observations/{first_id}", json={"species_id": None}
+                f"/api/observations/{first_id}", json={"version": id_with_null_label.json()["version"], "species_id": None}
             )
             check("显式 null 只解除物种 ID 关联", unlink.status_code == 200 and unlink.json()["species_id"] is None and unlink.json()["species_label"] == "普通鸬鹚")
 
             empties = client.patch(
                 f"/api/observations/{first_id}",
-                json={"raw_note": "", "flags": []},
+                json={"version": unlink.json()["version"], "raw_note": "", "flags": []},
             )
             check("raw_note 空字符串与空 flags 合法", empties.status_code == 200 and empties.json()["raw_note"] == "" and empties.json()["flags"] == [])
 
             before_failures = client.get(f"/api/observations/{first_id}").json()
+            version = before_failures["version"]
+            check("每次成功编辑递增版本", baseline["version"] == 1 and version == 8)
             invalid_date = client.patch(
-                f"/api/observations/{first_id}", json={"obs_date": "2026-02-30"}
+                f"/api/observations/{first_id}", json={"version": version, "obs_date": "2026-02-30"}
             )
             check("非法 ISO 日期返回 422", invalid_date.status_code == 422)
-            check("空补丁返回 422", client.patch(f"/api/observations/{first_id}", json={}).status_code == 422)
-            check("raw_note=null 返回 422", client.patch(f"/api/observations/{first_id}", json={"raw_note": None}).status_code == 422)
-            check("flags=null 返回 422", client.patch(f"/api/observations/{first_id}", json={"flags": None}).status_code == 422)
-            check("不可编辑 source 返回 422", client.patch(f"/api/observations/{first_id}", json={"source": "manual"}).status_code == 422)
-            check("不可编辑照片返回 422", client.patch(f"/api/observations/{first_id}", json={"photo_ids": []}).status_code == 422)
-            check("错误字段类型返回 422", client.patch(f"/api/observations/{first_id}", json={"count": "很多"}).status_code == 422)
-            check("非法 observation UUID 返回 422", client.patch("/api/observations/not-a-uuid", json={"count": 1}).status_code == 422)
-            check("未知 observation 返回 404", client.patch(f"/api/observations/{uuid4()}", json={"count": 1}).status_code == 404)
+            check("空补丁返回 422", client.patch(f"/api/observations/{first_id}", json={"version": version}).status_code == 422)
+            check("缺少版本返回 422", client.patch(f"/api/observations/{first_id}", json={"count": 1}).status_code == 422)
+            check("版本必须是正整数", all(
+                client.patch(f"/api/observations/{first_id}", json={"version": invalid, "count": 1}).status_code == 422
+                for invalid in (0, -1, "8", True, None)
+            ))
+            check("raw_note=null 返回 422", client.patch(f"/api/observations/{first_id}", json={"version": version, "raw_note": None}).status_code == 422)
+            check("flags=null 返回 422", client.patch(f"/api/observations/{first_id}", json={"version": version, "flags": None}).status_code == 422)
+            check("不可编辑 source 返回 422", client.patch(f"/api/observations/{first_id}", json={"version": version, "source": "manual"}).status_code == 422)
+            check("不可编辑照片返回 422", client.patch(f"/api/observations/{first_id}", json={"version": version, "photo_ids": []}).status_code == 422)
+            check("错误字段类型返回 422", client.patch(f"/api/observations/{first_id}", json={"version": version, "count": "很多"}).status_code == 422)
+            check("非法 observation UUID 返回 422", client.patch("/api/observations/not-a-uuid", json={"version": version, "count": 1}).status_code == 422)
+            check("未知 observation 返回 404", client.patch(f"/api/observations/{uuid4()}", json={"version": version, "count": 1}).status_code == 404)
 
             unknown_species = uuid4()
             rollback = client.patch(
                 f"/api/observations/{first_id}",
                 json={
+                    "version": version,
                     "place": "这项不应落库",
                     "species_id": str(unknown_species),
                 },

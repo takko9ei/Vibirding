@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import sys
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 from uuid import UUID
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -17,7 +20,9 @@ except Exception:
 from sqlalchemy import func, select  # noqa: E402
 
 from scripts.db_test_support import temporary_schema  # noqa: E402
-from vibirding.db.models import ObservationRow  # noqa: E402
+from scripts import import_ebird_taxonomy  # noqa: E402
+from vibirding.db.models import ObservationRow, SpeciesRow  # noqa: E402
+from vibirding.db.repository import SpeciesRepository  # noqa: E402
 from vibirding.schemas import (  # noqa: E402
     BirdIdCandidate,
     DraftObservation,
@@ -31,6 +36,7 @@ from vibirding.services.taxonomy import (  # noqa: E402
     EbirdTaxonomyAdapter,
     TaxonomyImportError,
     TaxonomyService,
+    TaxonomySourceError,
 )
 
 
@@ -137,6 +143,65 @@ check("fetch 使用官方 taxonomy endpoint", captured["url"].endswith("/ref/tax
 check("fetch 限定 species/json/zh_SIM", captured["params"] == {"cat": "species", "fmt": "json", "locale": "zh_SIM"})
 check("fetch 使用 eBird token header", captured["headers"] == {"X-eBirdApiToken": "offline-key"})
 check("fetch 返回结构化名录", fetched == adapted)
+
+
+def check_import_cli():
+    with temporary_schema("taxonomy_import_cli") as factory:
+        def read_species():
+            with factory() as session:
+                return SpeciesRepository(session).list_all()
+
+        def run_cli(*args):
+            output = StringIO()
+            with patch.object(sys, "argv", ["import_ebird_taxonomy.py", *args]), redirect_stdout(output):
+                assert import_ebird_taxonomy.main() == 0
+            return output.getvalue()
+
+        rook = {"speciesCode": "rook1", "comName": "秃鼻乌鸦", "sciName": "Corvus frugilegus", "category": "species"}
+        swallow = {"speciesCode": "barswa", "comName": "家燕", "sciName": "Hirundo rustica", "category": "species"}
+        with (
+            patch.object(import_ebird_taxonomy, "build_session_factory", return_value=factory),
+            patch.object(taxonomy_module.config, "load_ebird_api_key", return_value="offline-key"),
+            patch.object(taxonomy_module.httpx, "get", side_effect=fake_get),
+            patch.object(FakeResponse, "json", return_value=[*api_rows, rook]) as response_rows,
+        ):
+            initial_plan = run_cli("--dry-run")
+            after_preview = read_species()
+            check("空 schema dry-run 只报告新增且 species 行数仍为 0",
+                  "新增 2，更新 0，跳过 0" in initial_plan and after_preview == [],
+                  f"{initial_plan.strip()} species 行数 {len(after_preview)}")
+            run_cli()
+            first = read_species()
+            run_cli()
+            check("CLI 连续真实导入幂等且 UUID 保持", len(first) == 2 and read_species() == first)
+
+            renamed = {**api_rows[0], "comName": "灰喜鹊（东亚）"}
+            response_rows.return_value = [renamed, rook, swallow]
+            changed_plan = run_cli("--dry-run")
+            check("dry-run 同时区分新增、更新、跳过",
+                  "新增 1，更新 1，跳过 1" in changed_plan, changed_plan.strip())
+            check("dry-run 不修改现有物种及 UUID", read_species() == first)
+
+            response_rows.return_value = [renamed, api_rows[0]]
+            try:
+                run_cli("--dry-run")
+            except TaxonomyImportError:
+                check("dry-run 验证重复外部键", read_species() == first)
+            else:
+                check("dry-run 验证重复外部键", False)
+            response_rows.return_value = [{"category": "species", "speciesCode": "missing-name"}]
+            try:
+                run_cli("--dry-run")
+            except TaxonomySourceError:
+                check("dry-run 验证 eBird 样例必填字段", read_species() == first)
+            else:
+                check("dry-run 验证 eBird 样例必填字段", False)
+            with factory() as session:
+                species_count = session.scalar(select(func.count()).select_from(SpeciesRow))
+            check("验证失败后名录行数保持", species_count == 2)
+
+
+check_import_cli()
 
 
 with temporary_schema("taxonomy") as session_factory:

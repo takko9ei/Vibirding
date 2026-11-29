@@ -36,6 +36,10 @@ class ObservationSpeciesNotFoundError(LookupError):
     """An edit references a taxonomy UUID that does not exist."""
 
 
+class ObservationVersionConflictError(ValueError):
+    """The observation changed since the client loaded it."""
+
+
 class ObservationReadService:
     """Build safe public observation views without database side effects."""
 
@@ -132,6 +136,7 @@ class ObservationReadService:
         summary = cls._to_summary(row, photos)
         return ObservationDetail(
             **summary.model_dump(),
+            version=row.version,
             behavior=row.behavior,
             raw_note=row.raw_note,
             confidence=row.confidence,
@@ -176,7 +181,7 @@ class ObservationEditService:
         observation_id: UUID,
         request: ObservationUpdateRequest,
     ) -> ObservationDetail:
-        changes = request.model_dump(exclude_unset=True)
+        changes = request.model_dump(exclude_unset=True, exclude={"version"})
         with self._session_factory() as session:
             with session.begin():
                 repository = ObservationRepository(session)
@@ -186,12 +191,16 @@ class ObservationEditService:
                         f"observation not found: {observation_id}"
                     )
 
+                if row.version != request.version:
+                    raise ObservationVersionConflictError("记录已更新，请刷新")
+
                 self._resolve_species_changes(session, changes)
                 if "obs_date" in changes and changes["obs_date"] is not None:
                     changes["obs_date"] = changes["obs_date"].isoformat()
                 if "species_label" in changes:
                     changes["species"] = changes.pop("species_label")
 
+                changes["version"] = row.version + 1
                 repository.update_fields(row, changes)
                 return _detail_for_row(session, row)
 

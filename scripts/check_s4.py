@@ -24,6 +24,7 @@ import json
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -56,6 +57,7 @@ httpx.post = _no_network
 bid.time.sleep = lambda *a, **k: None  # poll retries must not actually wait
 
 _CTX = ToolContext(permissions=Permissions())
+_OFFLINE_KEY = "offline-test-key"
 _RESULTS: list[tuple[str, str, bool, str]] = []
 
 
@@ -89,18 +91,19 @@ def _scripted(responses):
     seq = list(responses)
 
     def _post(*args, **kwargs):
+        assert kwargs["headers"]["api_key"] == _OFFLINE_KEY
         return seq.pop(0)
 
     return _post
 
 
 def _run_with(responses, image_path):
-    """Run bird_id with httpx.post scripted, then restore the network guard."""
-    httpx.post = _scripted(responses)
-    try:
+    """Supply credentials only while the HTTP response is stubbed."""
+    with (
+        patch.object(httpx, "post", _scripted(responses)),
+        patch.object(config, "load_hho_api_key", return_value=_OFFLINE_KEY),
+    ):
         return BirdIdTool().run({"image_path": image_path}, _CTX)
-    finally:
-        httpx.post = _no_network
 
 
 # A tiny real file to act as the image (content is irrelevant — upload is stubbed).
@@ -206,12 +209,8 @@ check("run", "上传 HTTP 500 → ok=False", (not r.ok) and "HTTP 500" in r.outp
 
 # ── F. no-network branches (httpx.post stays the boom guard) ─────────────────
 # missing key (valid file) -> ok=False before any network
-_orig_key = config.load_hho_api_key
-config.load_hho_api_key = lambda: None  # type: ignore[assignment]
-try:
+with patch.object(config, "load_hho_api_key", return_value=None):
     r = BirdIdTool().run({"image_path": IMG}, _CTX)
-finally:
-    config.load_hho_api_key = _orig_key  # type: ignore[assignment]
 check("nonet", "缺 key → ok=False + 提示", (not r.ok) and "HHO_API_KEY" in r.output, r.output[:40])
 
 # file not exist -> ok=False before any network
