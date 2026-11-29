@@ -1,4 +1,6 @@
+import { useEffect, useState } from 'react'
 import type { ObservationDetail as ObservationDetailType } from '../api/types.ts'
+import { Modal } from './Modal.tsx'
 
 interface ObservationDetailProps {
   detail: ObservationDetailType | null
@@ -32,19 +34,28 @@ export function ObservationDetail({
   onDelete,
   onCloseMobile,
 }: ObservationDetailProps) {
-  return (
-    <aside
-      className={mobileOpen ? 'panel panel--mint detail-panel detail-panel--mobile-open' : 'panel panel--mint detail-panel'}
-      aria-labelledby="detail-title"
-    >
+  const [mobile, setMobile] = useState(() => window.matchMedia('(max-width: 560px)').matches)
+  useEffect(() => {
+    const viewport = window.matchMedia('(max-width: 560px)')
+    const update = () => setMobile(viewport.matches)
+    viewport.addEventListener('change', update)
+    update()
+    return () => viewport.removeEventListener('change', update)
+  }, [])
+  if (mobile && !mobileOpen) return null
+
+  const content = (
+    <>
       <div className="panel__heading detail-panel__heading">
         <div>
           <p className="eyebrow">DETAIL</p>
           <h2 id="detail-title">记录详情</h2>
         </div>
-        <button className="detail-panel__close" onClick={onCloseMobile} type="button" aria-label="关闭记录详情">
-          ×
-        </button>
+        {mobile && (
+          <button aria-label="关闭记录详情" className="detail-panel__close" data-initial-focus onClick={onCloseMobile} type="button">
+            ×
+          </button>
+        )}
       </div>
 
       {loading ? (
@@ -73,7 +84,14 @@ export function ObservationDetail({
             <div className="detail-photo-grid">
               {detail.photos.map((photo) => (
                 <figure key={photo.media_id}>
-                  <img alt={photo.original_filename || '观察照片'} src={photo.url} />
+                  <a
+                    aria-label={`查看原图：${photo.original_filename || '观察照片'}`}
+                    href={photo.url}
+                    rel="noreferrer"
+                    target="_blank"
+                  >
+                    <img alt={photo.original_filename || '观察照片'} src={photo.url} />
+                  </a>
                   <figcaption>{photo.original_filename}</figcaption>
                 </figure>
               ))}
@@ -127,6 +145,16 @@ export function ObservationDetail({
           <p>照片、地点、数量和原始笔记会在这里展开。</p>
         </div>
       )}
+    </>
+  )
+
+  return mobile ? (
+    <Modal className="panel panel--mint detail-panel detail-panel--mobile-open" labelledBy="detail-title" onClose={onCloseMobile}>
+      {content}
+    </Modal>
+  ) : (
+    <aside aria-labelledby="detail-title" className="panel panel--mint detail-panel">
+      {content}
     </aside>
   )
 }

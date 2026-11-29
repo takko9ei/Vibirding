@@ -3,11 +3,11 @@
 > 本文件只做冷启动进度摘要。完整目录、数据结构、契约和实施边界以
 > [architecture.md](architecture.md) 为唯一事实来源。
 
-最后更新：2026-09-07。
+最后更新：2026-11-29 UTC。
 
 ## 当前状态
 
-- 当前分支：`v2`。
+- 当前分支：`codex/3.12-frontend-acceptance`，基线 `v2 @ c5d3dbc`，HEAD `c5d3dbc9c9d4ec040cd30ad74696a04ba3956954`。
 - v1 的单条笔记、可选单图、CLI、四工具、权限闸、trace 和 eval 能力保留。
 - v2 第 1 步 PostgreSQL 存储替换已实现、验证并提交。
 - v2 **2.1 文本拆分已实现、验证并提交**。
@@ -27,7 +27,8 @@
 - v2 **3.9 React 基础工程已实现、验证并提交**。
 - 原始需求中遗漏的 **2.6 v2 固定 eval 已补齐、验证并提交**。
 - v2 **3.10 React 输入流程已实现、验证并提交**。
-- v2 **3.11 React 管理流程已实现并通过自动验收，当前等待 review**。
+- v2 **3.11 React 管理流程已提交（`c5d3dbc`）**。
+- v2 **3.12 前端总体验收通过，等待 Muse review**。
 
 ## v2 第 1 步已交付
 
@@ -286,6 +287,24 @@ JSONB `flags` 和可空 `user_id`。本切片未引入批量、照片、物种�
 - `npm run typecheck`、`npm run lint`、`npm run build` 全部通过；本轮复跑 v1 离线 eval 13/13、
   v2 固定 eval 6/6，未调用 DeepSeek、懂鸟或 eBird 网络。
 
+## v2 3.12 前端总体验收
+
+- 复现阶段的 4 个新增用例均失败：上传重试期间旧预览仍可确认、列表刷新失败后详情留在加载、
+  编辑和删除目标分别随列表变动。修复后，上传重试使旧预览失效直到重新整理，详情可显式重试，
+  两种对话框均绑定打开时的记录。
+- 使用原生模态层承载编辑、删除和手机详情，覆盖初始焦点、Tab / Shift+Tab 循环、Escape 与
+  关闭后焦点回归。记录被删除时焦点回到页面标题。键盘跳过隐藏的文件输入，详情照片可打开原图。
+- “最近 N 条”只处理 §8.3 的明确纯文本句式，返回现有列表 GET 的结果、空态或重试提示。
+- 浏览器在 1024 / 736 / 360px 都跑通纯文本、纯照片、图文混合、上传失败重试、草稿编辑与
+  照片改派、确认前后行数、部分成功、只读查询，以及记录筛选、原图、名录编辑和二次确认删除。
+  三档均无页面级横向溢出，关键控件可操作，360px 另验证触控开关详情。删除后原图、照片行和
+  批次保留。浏览器与数据库验收只使用固定 provider 替身。
+- 实现涉及 `frontend/src/pages/` 的两页与回归测试、`frontend/src/components/` 的弹层和
+  媒体组件、`frontend/src/styles.css` 及浏览器验收脚本。文件明细与复现命令见
+  [开发交接](handover/DEVELOPMENT_STATUS.md#312-验收命令与结果)。
+- 确认没有遗留本轮临时 PostgreSQL schema、媒体或 trace 目录、Vite/Uvicorn/Chromium 进程。
+  Git 工作区保留 3.12 的待审差异，未暂存、提交、推送或合并。
+
 ## 运行要求
 
 1. `.env` 设置 `DATABASE_URL`；本地默认值见根目录 `.env.example`。
@@ -314,7 +333,8 @@ PostgreSQL volume 持久保存数据；`docker compose down -v` 会删除该 vol
 - `scripts/check_v2_observation_delete_api.py`：3.6 删除响应、关系解除、审计/媒体保留和 v1 删除验证。
 - `scripts/check_v2_species_api.py`：3.7 名称搜索、相关度排序、参数边界和零副作用验证。
 - `scripts/check_v2_api_acceptance.py`：3.8 真实 Uvicorn、完整 API 生命周期、OpenAPI 与隔离清理验收。
-- `frontend/`：3.9–3.11 React 双页应用与业务流程；`npm test` / `npm run typecheck` /
+- `scripts/check_v2_frontend_acceptance.py`：3.12 真实浏览器、Vite 代理、Uvicorn 和隔离 PostgreSQL 验收。
+- `frontend/`：3.9–3.12 React 双页应用与业务流程；`npm test` / `npm run typecheck` /
   `npm run lint` / `npm run build` 验证。
 - `scripts/import_ebird_taxonomy.py`：从 eBird API 幂等导入当前物种名录。
 - `scripts/db_test_support.py`：测试 schema 隔离。
@@ -327,5 +347,4 @@ PostgreSQL volume 持久保存数据；`docker compose down -v` 会删除该 vol
 
 ## 当前 review 边界
 
-当前只 review 3.11 React 管理流程；通过并提交后，下一个开发切片是 3.12 前端总体验收。
-固定后续顺序为 `review/提交 3.11 → 3.12 → 4`，不得跳步或临时改号。
+当前只 review 3.12 的未提交差异。等待 Muse 验收并提交后，才进入第 4 步。

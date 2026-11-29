@@ -2,7 +2,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from '../api/client.ts'
-import type { DraftObservation, ParseResult } from '../api/types.ts'
+import type { DraftObservation, ObservationSummary, ParseResult } from '../api/types.ts'
 import { CapturePage } from './CapturePage.tsx'
 
 const mediaId = '00000000-0000-0000-0000-000000000101'
@@ -75,6 +75,60 @@ afterEach(() => {
 })
 
 describe('CapturePage', () => {
+  it.each(['最近 10 条', '最近10条记录'])('shows a read-only list for %s', async (query) => {
+    const user = userEvent.setup()
+    const item: ObservationSummary = {
+      observation_id: 'obs-1', timestamp: '2026-09-07T08:00:00Z',
+      count: 3, obs_date: '2026-09-07', place: '井之头公园', time_of_day: null,
+      species_label: '家燕', species_id: null, thumbnail_url: null, photo_count: 0,
+    }
+    const listObservations = vi.fn().mockResolvedValue({ items: [item] })
+    const client = makeClient({ listObservations })
+    render(<CapturePage client={client} />)
+    await user.type(screen.getByLabelText('观察笔记'), query)
+    await user.click(screen.getByRole('button', { name: '查询最近记录' }))
+    await screen.findByText('家燕')
+    expect(listObservations).toHaveBeenCalledExactlyOnceWith({ limit: 10 })
+    expect(client.parse).not.toHaveBeenCalled()
+    expect(client.createObservations).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: /确认写入/ })).toBeNull()
+  })
+
+  it('shows a recoverable list error and empty result', async () => {
+    const user = userEvent.setup()
+    const listObservations = vi.fn()
+      .mockRejectedValueOnce(new Error('读取超时'))
+      .mockResolvedValueOnce({ items: [] })
+    const client = makeClient({ listObservations })
+    render(<CapturePage client={client} />)
+    await user.type(screen.getByLabelText('观察笔记'), '最近1条')
+    const query = screen.getByRole('button', { name: '查询最近记录' })
+    await user.click(query)
+    await screen.findByRole('alert')
+    await user.click(query)
+    await screen.findByText('还没有观察记录')
+    expect(listObservations).toHaveBeenCalledTimes(2)
+    expect(client.parse).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { text: '最近 101 条', withPhoto: false },
+    { text: '最近10条，今天看见家燕', withPhoto: false },
+    { text: '最近10条', withPhoto: true },
+  ])('keeps ambiguous input on the parse path ($text, photo: $withPhoto)', async ({ text, withPhoto }) => {
+    const user = userEvent.setup()
+    const client = makeClient()
+    render(<CapturePage client={client} />)
+    await user.type(screen.getByLabelText('观察笔记'), text)
+    if (withPhoto) {
+      await user.upload(screen.getByLabelText('选择照片'), photo())
+      await screen.findByText('已上传')
+    }
+    await user.click(screen.getByRole('button', { name: '整理观察笔记' }))
+    expect(client.parse).toHaveBeenCalledExactlyOnceWith({ text, media_ids: withPhoto ? [mediaId] : [] })
+    expect(client.listObservations).not.toHaveBeenCalled()
+  })
+
   it('parses text-only input without writing before confirmation', async () => {
     const user = userEvent.setup()
     const client = makeClient()
@@ -135,6 +189,38 @@ describe('CapturePage', () => {
 
     await screen.findByText('已上传')
     expect(uploadMedia).toHaveBeenCalledTimes(2)
+  })
+
+  it('requires a new preview after retrying a failed upload', async () => {
+    const user = userEvent.setup()
+    const retry = deferred<Awaited<ReturnType<ApiClient['uploadMedia']>>>()
+    const uploadMedia = vi.fn()
+      .mockRejectedValueOnce(new Error('上传服务暂不可用'))
+      .mockReturnValueOnce(retry.promise)
+    const client = makeClient({ uploadMedia })
+    render(<CapturePage client={client} />)
+
+    await user.upload(screen.getByLabelText('选择照片'), photo())
+    await screen.findByText(/失败：上传服务暂不可用/)
+    await user.type(screen.getByLabelText('观察笔记'), '看到三只家燕')
+    await user.click(screen.getByRole('button', { name: /整理观察笔记/ }))
+    const confirm = await screen.findByRole('button', { name: '确认写入 1 条' })
+    expect(client.parse).toHaveBeenLastCalledWith({ text: '看到三只家燕', media_ids: [] })
+
+    await user.click(screen.getByRole('button', { name: '重试' }))
+    expect((confirm as HTMLButtonElement).disabled).toBe(true)
+    retry.resolve({ media_id: mediaId, hash: 'abc', url: '/media/abc.jpg' })
+    await screen.findByText('已上传')
+    await user.click(confirm)
+    expect(client.createObservations).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: /重新整理观察笔记/ }))
+    await waitFor(() => expect((confirm as HTMLButtonElement).disabled).toBe(false))
+    expect(client.parse).toHaveBeenLastCalledWith({ text: '看到三只家燕', media_ids: [mediaId] })
+    await user.click(confirm)
+    expect(client.createObservations).toHaveBeenCalledWith(
+      expect.objectContaining({ media_ids: [mediaId], confirmed: true }),
+    )
   })
 
   it('preserves source input and retries a failed parse', async () => {
