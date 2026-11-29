@@ -29,7 +29,12 @@ dist/
 data/
 media/
 testmat/
+traces/
 *.log
+
+# Credential material (never commit)
+*.pem
+*.key
 
 # Tool-specific local settings
 .claude/settings.local.json

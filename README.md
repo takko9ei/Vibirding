@@ -1,7 +1,7 @@
 # Vibirding · 观鸟速记 Agent
 
-> 在野外随手丢一句乱糟糟的观鸟笔记，程序自动把它整理成一条**结构化观测记录**，
-> 必要时调工具做视觉鉴种 / 季节分布核验 / 查个人历史，经**写入权限闸**落盘成日志，之后还能查回。
+> 把一整篇观鸟笔记、照片或两者一起交给 Web 应用。先查看和编辑多条观测草稿，
+> 再一次确认写入。也可以用 CLI 快速记录一条观测或查询个人历史。
 
 一个**个人级**的单 agent + 工具循环项目。
 循环、工具协议、权限、预算、可观测 trace、固定 eval。运行时大模型是 **DeepSeek**（OpenAI 兼容端点，手动函数调用）。
@@ -19,6 +19,10 @@
 - 写入前**必须经你确认**，然后事务化保存到 PostgreSQL；
 - 之后你可以直接问"我在某地记录过哪些鸟"，它查日志回答。
 
+以上是 CLI 的单条流程。Web 把整篇笔记拆成草稿，逐张鉴别照片，以本地 eBird 名录中的
+`species_id` 匹配图文。可识别且有明确物种的未匹配照片会生成待确认草稿。观察记录页支持筛选、
+查看原图、编辑和删除。
+
 ---
 
 ## 功能亮点
@@ -35,7 +39,8 @@
 
 ## 架构与数据流
 
-单 agent 围绕 `model → tool → model` 一个回合循环组织；所有工具走同一套"注册 → 校验 → 执行 → 归一化 `{ok, output}`"。
+CLI 围绕 `model → tool → model` 组织一个回合。所有工具按注册、校验、执行和归一化
+`{ok, output}` 的流程运行。Web 使用独立的上传、解析预览、确认写入 API，与 CLI 共用 PostgreSQL。
 
 ```mermaid
 flowchart TD
@@ -69,7 +74,8 @@ flowchart TD
 
 ## 快速开始
 
-需要 Python 3.10+ 和 Docker Desktop。
+需要 Python 3.10+ 和本地 PostgreSQL。使用 Compose 时需要 Docker。启动 Web 前端还需要
+Node.js（本轮使用 24）和 npm。
 
 ```bash
 git clone <this-repo> && cd Vibirding
@@ -78,16 +84,19 @@ python -m venv .venv
 # Linux/macOS:        source .venv/bin/activate
 pip install -r requirements.txt
 
-Copy-Item .env.example .env   # PowerShell；然后编辑 .env
+# PowerShell: Copy-Item .env.example .env
+# Linux/macOS: cp .env.example .env
+# 编辑 .env，或直接通过环境注入 DATABASE_URL
 docker compose up -d postgres
 python -m alembic upgrade head
 python scripts/import_ebird_taxonomy.py
 ```
 
-以上三条命令分别负责启动本地 PostgreSQL、把数据库结构升级到当前版本，以及从 eBird
-幂等导入当前物种名录。`DATABASE_URL` 已在 `.env.example` 中给出本地默认值。
+Compose 启动本地 PostgreSQL，Alembic 升级至 `0003`。名录导入命令使用 `EBIRD_API_KEY`
+访问 eBird，并幂等更新 PostgreSQL。运行离线验收时由脚本加载名录样例，可跳过该导入。
+`DATABASE_URL` 的本机示例见 `.env.example`。
 
-**启动当前 Web API（v2 3.1–3.8）**：
+**启动 Web API**。
 
 ```bash
 python -m uvicorn vibirding.api.app:create_app --factory --reload
@@ -180,7 +189,7 @@ GET /api/species?q=Corvus&limit=10
 | ------------------ | --------------------- | ---------------------------------------- | -------------------------------- |
 | `DEEPSEEK_API_KEY` | **必需**              | 运行时大模型                             | <https://platform.deepseek.com/> |
 | `EBIRD_API_KEY`    | range_check/名录导入需要 | eBird 季节分布与物种名录              | <https://ebird.org/api/keygen>   |
-| `HHO_API_KEY`      | 仅带 `--image` 时需要 | 懂鸟视觉鉴种（免费额度约 50 次，省着用） | <https://ai.open.hhodata.com/>   |
+| `HHO_API_KEY`      | CLI 或 Web 带照片解析时需要 | 懂鸟视觉鉴种 | <https://ai.open.hhodata.com/>   |
 
 **跑一条**（记得从仓库根、用 venv 的 python）：
 
@@ -198,7 +207,8 @@ python evals/run_v2_evals.py  # v2 批量解析与匹配 eval，应 6/6
 **API 总体验收**（同样不调用外部 provider，但会启动一个临时 Uvicorn 服务）：
 
 ```bash
-python scripts/check_v2_api_acceptance.py     # 应 37/37
+# Linux/macOS，从仓库根目录运行
+NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost python scripts/check_v2_api_acceptance.py
 ```
 
 该脚本使用独立临时数据库 schema 和媒体目录，通过真实 HTTP 走完上传、解析、确认、读取、
@@ -208,7 +218,7 @@ python scripts/check_v2_api_acceptance.py     # 应 37/37
 
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
@@ -219,6 +229,9 @@ npm run dev
 当前“记一笔”页面已经可以选择多张 JPEG、输入整篇笔记、查看并编辑拆分草稿、调整照片归属，
 再用唯一的“确认写入”按钮保存。解析失败会保留输入供重试；写入结果会分别列出成功项和失败
 原因。
+
+没有附图时，输入“最近 N 条”或“最近 N 条记录”（N 为 1–100）可在同页直接查阅历史，
+只发列表 GET 请求。
 
 `/observations` 管理页已经可以按物种、地点和日期筛选记录，查看全部关联照片与原始批次笔记，
 并在页内编辑或删除。编辑物种时使用本地名录联想；删除前必须二次确认，而且只删除 observation，
@@ -232,6 +245,9 @@ npm run typecheck
 npm run lint
 npm run build
 ```
+
+浏览器验收使用真实本地 Vite、FastAPI 和 PostgreSQL，覆盖 1024 / 736 / 360px。依赖安装和
+复跑命令见[发布候选报告](docs/handover/DEVELOPMENT_STATUS.md#全量回归命令与结果)。
 
 ---
 
@@ -270,7 +286,9 @@ python -m vibirding "水元公园一只小鸟腹部橙红抖尾" --image bird.jp
 | 档   | 命令                                 | 结果              | 含义                                                                                |
 | ---- | ------------------------------------ | ----------------- | ----------------------------------------------------------------------------------- |
 | 离线 | `python evals/run_evals.py`          | **13/13 = 100%**  | MockClient + 桩工具 + PostgreSQL 临时 schema；零外部网络/零 key → **回归保险** |
-| 在线 | `python evals/run_evals.py --online` | **11/13 = 84.6%** | 低温真 DeepSeek + 真工具 → **真实识别质量指标**（允许非满分）                       |
+| 在线历史 | `python evals/run_evals.py --online` | **11/13 = 84.6%** | v1 S7 的历史实测，会调用真实服务 |
+
+v2 固定离线用例由 `python evals/run_v2_evals.py` 执行，本轮为 **6/6**。
 
 两条在线未过用例的逐条归因见 [evals/REPORT.md](evals/REPORT.md)。
 
@@ -291,10 +309,9 @@ python -m vibirding "水元公园一只小鸟腹部橙红抖尾" --image bird.jp
 
 - **用户指定种名时不必然做季节核验**：如"7 月的红嘴鸥"（反常）——模型可能直接采信用户种名而不调 range_check 标 `season_unusual`（eval t04）。
 - **模糊量词不估值**："十几只 / 几只"这类会被留空，不折算成整数（eval t02）。
-- **正式 CLI 仍是单条笔记 → 单条记录**：v2 批量处理服务链已经完成，但要等第 3 步
-  API/UI 后才成为用户入口。
+- **CLI 保持单条观测**，批量记录可使用 Web。
+- **Web 解析同步执行**，照片鉴种会产生等待。确认响应丢失后，先在观察记录页核对是否已保存，再决定是否重试。
 - **read_log 起步为空**：个人历史要攒；起步阶段鉴种主力是 bird_id + range_check。
-- **懂鸟免费额度约 50 次**：带图鉴种省着用。
 
 ---
 
@@ -322,24 +339,9 @@ frontend/           # Vite + React + TypeScript 双页 Web 应用
 
 ---
 
-## v2 后续计划
+## v2 发布状态
 
-- **2.1–2.3 已完成并提交**：文本拆分、照片预处理、物种名录与 dry-run 匹配。
-- **2.4 已完成并提交**：批量确认写入、部分成功和会话/照片关联。
-- **2.5 已完成并提交**：未匹配照片自动生成预览草稿。
-- **3.1 已完成并提交**：FastAPI 媒体上传、内容哈希去重、文件读取 URL。
-- **3.2 已完成并提交**：FastAPI 同步解析预览，串联文本、照片、名录匹配和草稿组装。
-- **3.3 已完成并提交**：FastAPI 明确确认后的批量写入、事务与部分成功响应。
-- **3.4 已完成并提交**：FastAPI 最新记录列表、筛选、照片与 session 详情读取。
-- **3.5 已完成并提交**：FastAPI 观测记录局部编辑与事务回滚。
-- **3.6 已完成并提交**：FastAPI 单条观测删除，并保留 session 与媒体审计。
-- **3.7 已完成并提交**：FastAPI 本地物种名录查询与稳定相关度排序。
-- **3.8 已完成并提交**：真实 Uvicorn 下的 API 完整生命周期、OpenAPI 与全量回归验收。
-- **3.9 已完成并提交**：React + TypeScript 基础工程、双路由、共享设计 token、API client 与开发代理。
-- **2.6 已完成并提交**：增加原始需求承诺的 6 条 v2 固定离线 eval。
-- **3.10 已完成并提交**：输入流程已接通上传、解析预览、草稿编辑、照片归属和确认写入。
-- **3.11 已实现、待 review**：记录管理流程已接通筛选、详情、物种联想、编辑和删除。
-- **3.12**：完成两页端到端、视觉、键盘、触控和响应式总体验收。
-- **4**：最终文档与全量回归，用户确认后打 `v2.0` tag。
-
-完整范围与切片顺序见 [docs/architecture.md](docs/architecture.md) §10。
+存储、批量流程、Web API 和两页前端已完成。3.12 总体验收随 PR #1 合并至 `v2`（`622401d`）。
+第 4 步的离线复验已完成，候选文档待 Muse 审查。验收命令、证据和遗留项见
+[发布候选报告](docs/handover/DEVELOPMENT_STATUS.md)。完整切片状态见
+[架构 §10](docs/architecture.md#10-唯一权威实施计划)。

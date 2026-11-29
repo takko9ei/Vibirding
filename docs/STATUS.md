@@ -7,7 +7,8 @@
 
 ## 当前状态
 
-- 当前分支：`codex/3.12-frontend-acceptance`，基线 `v2 @ c5d3dbc`，HEAD `c5d3dbc9c9d4ec040cd30ad74696a04ba3956954`。
+- 当前分支为 `codex/3.12-frontend-acceptance`，复验基线与工作区 HEAD 均为 PR #1 合并提交
+  `622401dde6dd6813b6e88c42698d498cfc3af29c`，与远端 `v2` 一致。
 - v1 的单条笔记、可选单图、CLI、四工具、权限闸、trace 和 eval 能力保留。
 - v2 第 1 步 PostgreSQL 存储替换已实现、验证并提交。
 - v2 **2.1 文本拆分已实现、验证并提交**。
@@ -28,7 +29,23 @@
 - 原始需求中遗漏的 **2.6 v2 固定 eval 已补齐、验证并提交**。
 - v2 **3.10 React 输入流程已实现、验证并提交**。
 - v2 **3.11 React 管理流程已提交（`c5d3dbc`）**。
-- v2 **3.12 前端总体验收通过，等待 Muse review**。
+- v2 **3.12 前端总体验收通过并合并**。
+- v2 **第 4 步发布候选复验完成，候选文档待 Muse 审查与提交**。拟在包含候选文档的
+  最终提交上标记 `v2.0`，目标 SHA 待 Muse 提交，创建 tag 由用户确认。
+
+## 第 4 步复验
+
+| 验证 | 2026-11-29 结果 |
+| --- | --- |
+| PostgreSQL 16.15 与 Alembic | 开发库 current/head 都为 `0003`。一次性空库升至 head、回退至 base 并重新升级通过，迁移/ORM 自检 24/24。 |
+| API | 完整 HTTP 生命周期 37/37，3.1–3.7 分项 242/242。 |
+| 浏览器 | Chromium 1024 / 736 / 360px 双页通过，360px 另通过触控详情开关。 |
+| 前端 | test 25/25，typecheck、lint、build 通过。 |
+| 离线 eval | v1 13/13，v2 6/6。 |
+| 离线领域与兼容 | 2.1–2.5 为 156/156，S1/S3/S4/S5/S6 为 139/139。S4 使用占位凭证配合脚本内 HTTP 桩。 |
+| 名录与媒体 | 名录入口使用本地响应样例在独立 schema 验证幂等导入。媒体上传失败清理与删除后保留已验证。 |
+
+逐条命令、发布卫生、遗留规格差异和处置见 [发布候选报告](handover/DEVELOPMENT_STATUS.md)。
 
 ## v2 第 1 步已交付
 
@@ -42,7 +59,7 @@
 `observations` 当前包含 UUID 主键、identity `sequence_no`、TIMESTAMPTZ、v1 字段、
 JSONB `flags` 和可空 `user_id`。本切片未引入批量、照片、物种名录、FastAPI 或 React。
 
-## 当前验证结果
+## 既有切片的历史验收结果
 
 | 验证 | 结果 |
 | --- | --- |
@@ -78,7 +95,7 @@ JSONB `flags` 和可空 `user_id`。本切片未引入批量、照片、物种�
 | S1/S3/S4/S6 离线自检 | 101/101 |
 | v1 离线 eval | 13/13 |
 | 3.8 本轮自动检查总计 | 611/611 |
-| 开发库 species | 11,167 条（eBird 当前名录） |
+| 历史开发库 species | 11,167 条（当时导入的 eBird 名录） |
 | 开发库 observations | 0 条 |
 | 开发库 sessions / photos | 0 / 0 条 |
 | 测试遗留临时 schema | 0 个 |
@@ -302,8 +319,8 @@ JSONB `flags` 和可空 `user_id`。本切片未引入批量、照片、物种�
 - 实现涉及 `frontend/src/pages/` 的两页与回归测试、`frontend/src/components/` 的弹层和
   媒体组件、`frontend/src/styles.css` 及浏览器验收脚本。文件明细与复现命令见
   [开发交接](handover/DEVELOPMENT_STATUS.md#312-验收命令与结果)。
-- 确认没有遗留本轮临时 PostgreSQL schema、媒体或 trace 目录、Vite/Uvicorn/Chromium 进程。
-  Git 工作区保留 3.12 的待审差异，未暂存、提交、推送或合并。
+- 3.12 验收确认其临时 PostgreSQL schema、媒体或 trace 目录以及 Vite/Uvicorn/Chromium
+  进程已清理。该切片随后随 PR #1 合并。
 
 ## 运行要求
 
@@ -313,7 +330,7 @@ JSONB `flags` 和可空 `user_id`。本切片未引入批量、照片、物种�
 4. `python scripts/import_ebird_taxonomy.py` 导入/更新物种名录。
 5. `python -m vibirding "<笔记或查询>"` 运行正式 CLI。
 6. `python -m uvicorn vibirding.api.app:create_app --factory --reload` 启动当前 Web API。
-7. 在 `frontend/` 执行 `npm install` 和 `npm run dev` 启动本地网页。
+7. 在 `frontend/` 执行 `npm ci` 和 `npm run dev` 启动本地网页。
 
 PostgreSQL volume 持久保存数据；`docker compose down -v` 会删除该 volume，不应作为普通
 停止命令使用。
@@ -343,8 +360,8 @@ PostgreSQL volume 持久保存数据；`docker compose down -v` 会删除该 vol
 - `evals/run_evals.py`：离线/在线两档 eval。
 - `evals/run_v2_evals.py`：2.6 批量拆分、名录匹配与预览组装的固定离线 eval。
 
-正式交付入口始终是 `python -m vibirding`。
+CLI 入口为 `python -m vibirding`，Web 入口由 FastAPI 和双页 React 应用组成。
 
 ## 当前 review 边界
 
-当前只 review 3.12 的未提交差异。等待 Muse 验收并提交后，才进入第 4 步。
+当前只审查第 4 步的候选文档、复验证据和遗留项。Muse 审查并提交后，由用户确认发布闸口。

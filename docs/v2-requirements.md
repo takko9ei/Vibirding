@@ -8,7 +8,8 @@
 
 ## 0. v1 现状（起点）
 
-v1 已完成 S1–S8 并打 tag：单条自然语言笔记 → 一条结构化 Observation，
+v1 已完成 S1–S8，功能收尾提交为 `1451830`，历史快照为 `333efef`。`v1.0` tag 未创建。
+v1 的能力包括单条自然语言笔记转为一条结构化 Observation，
 含手写 agent harness（工具循环 / 权限闸 / 预算 / 容错 / trace）、三个外部工具
 （read_log / range_check(eBird) / bird_id(懂鸟)）、append-only JSONL 存储、CLI 入口、
 eval 测试集（离线 13/13 = 100%，在线 11/13 = 84.6%）。
@@ -168,7 +169,7 @@ GET    /api/species?q=乌鸦        物种名查询/联想
 **依赖关系：数据库 → 批量匹配 → 前端。三件事不要并行。**
 
 ### 第 0 步：准备
-v1 打 tag（已完成）；开 `v2` 分支；把 SNAPSHOT-v1.md 与本文件存入仓库。
+已建立 `v2` 分支，并把 `SNAPSHOT-v1.md` 与本文件存入仓库。v1 基线通过快照提交追溯。
 
 ### 第 1 步：接 PostgreSQL（最独立、风险最低）
 只换存储底层，`append_log`/`read_log` 契约不变。
