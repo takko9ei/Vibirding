@@ -53,11 +53,11 @@ from ..services.media import (
     MediaValidationError,
     UnsupportedMediaTypeError,
 )
+from ..services.observation_query import ObservationListQuery, ObservationQueryError
 from ..services.observations import (
     ObservationDeleteService,
     ObservationEditService,
     ObservationNotFoundError,
-    ObservationQueryError,
     ObservationReadService,
     ObservationSpeciesNotFoundError,
     ObservationVersionConflictError,
@@ -247,13 +247,14 @@ def create_app(
         date_to: date | None = None,
     ) -> ObservationListResponse:
         try:
-            return observation_reader.list_observations(
+            query = ObservationListQuery.for_web(
                 limit=limit,
                 place=place,
                 species=species,
                 date_from=date_from,
                 date_to=date_to,
             )
+            return observation_reader.list_observations(query)
         except ObservationQueryError:
             raise RequestProblem(400, "查询条件无效，请检查日期范围后重试。") from None
 

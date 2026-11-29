@@ -18,6 +18,7 @@ from ..schemas import (
     SpeciesCatalogEntry,
     SpeciesRecord,
 )
+from ..services.observation_query import ObservationFilters
 from .models import ObservationRow, PhotoRow, SessionRow, SpeciesRow
 
 
@@ -49,57 +50,21 @@ class ObservationRepository:
 
     def query(
         self,
-        place: str | None = None,
-        species: str | None = None,
-        date_range: str | None = None,
+        filters: ObservationFilters,
     ) -> list[Observation]:
         """Return matching observations in stable insertion order."""
-        statement: Select[tuple[ObservationRow]] = select(ObservationRow)
-        if place is not None:
-            statement = statement.where(
-                ObservationRow.place.is_not(None),
-                ObservationRow.place.contains(place, autoescape=True),
-            )
-        if species is not None:
-            statement = statement.where(
-                ObservationRow.species.is_not(None),
-                ObservationRow.species.contains(species, autoescape=True),
-            )
-        statement = _apply_date_range(statement, date_range)
+        statement = _observation_statement(filters)
         rows = self._session.scalars(statement.order_by(ObservationRow.sequence_no)).all()
         return [_to_observation(row) for row in rows]
 
     def list_recent(
         self,
+        filters: ObservationFilters,
         *,
         limit: int,
-        place: str | None = None,
-        species: str | None = None,
-        date_from: str | None = None,
-        date_to: str | None = None,
     ) -> list[ObservationRow]:
         """Return the bounded management list without changing legacy order."""
-        statement: Select[tuple[ObservationRow]] = select(ObservationRow)
-        if place is not None:
-            statement = statement.where(
-                ObservationRow.place.is_not(None),
-                ObservationRow.place.contains(place, autoescape=True),
-            )
-        if species is not None:
-            statement = statement.where(
-                ObservationRow.species.is_not(None),
-                ObservationRow.species.contains(species, autoescape=True),
-            )
-        if date_from is not None:
-            statement = statement.where(
-                ObservationRow.obs_date.is_not(None),
-                ObservationRow.obs_date >= date_from,
-            )
-        if date_to is not None:
-            statement = statement.where(
-                ObservationRow.obs_date.is_not(None),
-                ObservationRow.obs_date <= date_to,
-            )
+        statement = _observation_statement(filters)
         return list(
             self._session.scalars(
                 statement.order_by(ObservationRow.sequence_no.desc()).limit(limit)
@@ -454,20 +419,25 @@ class PhotoRepository:
         self._session.flush()
 
 
-def _apply_date_range(
-    statement: Select[tuple[ObservationRow]],
-    date_range: str | None,
-) -> Select[tuple[ObservationRow]]:
-    """Apply the legacy `start..end` lexicographic date filter."""
-    if date_range is None or ".." not in date_range:
-        return statement
-    start, _, end = date_range.partition("..")
-    start, end = start.strip(), end.strip()
-    statement = statement.where(ObservationRow.obs_date.is_not(None))
-    if start:
-        statement = statement.where(ObservationRow.obs_date >= start)
-    if end:
-        statement = statement.where(ObservationRow.obs_date <= end)
+def _observation_statement(filters: ObservationFilters) -> Select[tuple[ObservationRow]]:
+    statement = select(ObservationRow)
+    if filters.place is not None:
+        statement = statement.where(
+            ObservationRow.place.is_not(None),
+            ObservationRow.place.contains(filters.place, autoescape=True),
+        )
+    if filters.species_label is not None:
+        statement = statement.where(
+            ObservationRow.species.is_not(None),
+            ObservationRow.species.contains(filters.species_label, autoescape=True),
+        )
+    if filters.require_obs_date:
+        statement = statement.where(ObservationRow.obs_date.is_not(None))
+    # Bound comparisons already exclude NULL and keep legacy dates as text.
+    if filters.date_from is not None:
+        statement = statement.where(ObservationRow.obs_date >= filters.date_from)
+    if filters.date_to is not None:
+        statement = statement.where(ObservationRow.obs_date <= filters.date_to)
     return statement
 
 
