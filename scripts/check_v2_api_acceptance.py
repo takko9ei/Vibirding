@@ -45,6 +45,7 @@ from vibirding.services.parse import (  # noqa: E402
     PhotoPreprocessService,
     TextSplitService,
 )
+from vibirding.services.media import MediaPaths  # noqa: E402
 from vibirding.services.preview import ParsePreviewService  # noqa: E402
 from vibirding.services.taxonomy import TaxonomyService  # noqa: E402
 
@@ -269,6 +270,7 @@ with TemporaryDirectory(prefix="vibirding-api-acceptance-") as temp_dir:
             text_splitter=TextSplitService(llm),
             photo_preprocessor=PhotoPreprocessService(bird_identifier),
             assembly=ParseAssemblyService(DryRunMatchingService(taxonomy)),
+            media_paths=MediaPaths(temp_media_path),
         )
         app = create_app(
             session_factory=session_factory,

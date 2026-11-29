@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
+import stat
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -18,6 +20,56 @@ from ..schemas import PhotoMetadataInput, StoredPhoto
 
 
 MEDIA_MAINTENANCE_LOCK_ID = 0x5649424D
+PHOTO_HASH_PATTERN = r"[0-9a-f]{64}"
+
+
+def media_filename(content_hash: str) -> str:
+    if not re.fullmatch(PHOTO_HASH_PATTERN, content_hash):
+        raise ValueError("Invalid photo content hash")
+    return f"{content_hash}.jpg"
+
+
+def media_url(content_hash: str) -> str:
+    return f"/media/{media_filename(content_hash)}"
+
+
+def is_regular_file(path: Path) -> bool:
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except FileNotFoundError:
+        return False
+
+
+def file_fingerprint(path: Path) -> tuple[str, int]:
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest(), os.fstat(source.fileno()).st_size
+
+
+class MediaPaths:
+    """Resolve content-addressed originals independently of their host path."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root.resolve()
+
+    def references(self, content_hash: str, storage_path: str) -> tuple[Path, ...]:
+        canonical = self.root / media_filename(content_hash)
+        historical = Path(storage_path)
+        if historical.is_absolute() and historical != canonical:
+            return canonical, historical
+        return (canonical,)
+
+    def locate(self, content_hash: str, storage_path: str, size_bytes: int) -> Path | None:
+        canonical, *historical = self.references(content_hash, storage_path)
+        if is_regular_file(canonical):
+            return canonical
+        for path in historical:
+            # A stale absolute path may now refer to an unrelated local file.
+            try:
+                if is_regular_file(path) and file_fingerprint(path) == (content_hash, size_bytes):
+                    return path
+            except OSError:
+                continue
+        return None
 
 
 class MediaValidationError(ValueError):
@@ -46,7 +98,7 @@ class MediaStorageService:
         id_factory: Callable[[], uuid.UUID] = uuid.uuid4,
     ) -> None:
         self._session_factory = session_factory
-        self._media_dir = media_dir.resolve()
+        self.paths = MediaPaths(media_dir)
         self._max_upload_bytes = max_upload_bytes
         self._id_factory = id_factory
 
@@ -58,8 +110,8 @@ class MediaStorageService:
     ) -> StoredPhoto:
         normalized_mime = self._normalize_mime(mime_type)
         safe_filename = self._safe_filename(original_filename)
-        self._media_dir.mkdir(parents=True, exist_ok=True)
-        temporary_path = self._media_dir / f".upload-{uuid.uuid4().hex}.tmp"
+        self.paths.root.mkdir(parents=True, exist_ok=True)
+        temporary_path = self.paths.root / f".upload-{uuid.uuid4().hex}.tmp"
 
         try:
             content_hash, size_bytes, prefix = self._copy_and_hash(
@@ -70,12 +122,13 @@ class MediaStorageService:
             if not prefix.startswith(b"\xff\xd8\xff"):
                 raise MediaValidationError("文件内容不是有效的 JPEG。")
 
-            final_path = self._media_dir / f"{content_hash}.jpg"
+            filename = media_filename(content_hash)
+            final_path = self.paths.root / filename
 
             metadata = PhotoMetadataInput(
                 photo_id=self._id_factory(),
                 content_hash=content_hash,
-                storage_path=str(final_path),
+                storage_path=filename,
                 original_filename=safe_filename,
                 mime_type=normalized_mime,
                 size_bytes=size_bytes,
@@ -97,6 +150,18 @@ class MediaStorageService:
             )
         finally:
             temporary_path.unlink(missing_ok=True)
+
+    def find_original(self, filename: str) -> Path | None:
+        if not re.fullmatch(rf"{PHOTO_HASH_PATTERN}\.jpg", filename):
+            return None
+        canonical = self.paths.root / filename
+        if is_regular_file(canonical):
+            return canonical
+        with self._session_factory() as session:
+            row = PhotoRepository(session).get_by_hash(canonical.stem)
+            if row is None:
+                return None
+            return self.paths.locate(row.content_hash, row.storage_path, row.size_bytes)
 
     def _copy_and_hash(
         self,

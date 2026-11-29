@@ -22,6 +22,12 @@ TRACES_DIR = DATA_DIR / "traces"
 MEDIA_DIR = ROOT_DIR / "media"
 MEDIA_MAX_UPLOAD_BYTES = 2 * 1024 * 1024
 
+
+def load_media_dir() -> Path:
+    load_dotenv(ROOT_DIR / ".env")
+    return Path(os.environ.get("VIBIRDING_MEDIA_DIR") or MEDIA_DIR)
+
+
 # --- DeepSeek runtime model (OpenAI-compatible endpoint) ---
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 MODEL_NAME = "deepseek-v4-flash"  # runtime model used by DeepSeekClient
