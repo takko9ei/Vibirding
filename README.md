@@ -74,6 +74,51 @@ flowchart TD
 
 ## 快速开始
 
+### Compose 同源服务（B1）
+
+在有 Docker 和 Compose 的主机上，从仓库根目录运行 `docker compose up`。打开
+<http://127.0.0.1:8000/> 记一笔，或直接打开 <http://127.0.0.1:8000/observations>
+管理记录。页面、构建资源、API 与媒体共用这个地址。后台启动可用 `docker compose up -d`。
+首次启动会等待 PostgreSQL 的 TCP 健康检查，再由 Uvicorn 在监听 HTTP 前运行
+`alembic upgrade head`（当前 `0004`）。空库会创建四张业务表；已有库只执行待应用的前向迁移。
+`docker compose restart` 保留数据库和媒体卷，普通停机可用 `docker compose down`。
+数据库卷 `vibirding_postgres_data` 和媒体卷 `vibirding_media_data` 保存业务数据。
+镜像内的媒体路径固定为 `/app/media`，沿用现有数据库绝对路径的语义。
+
+变量由调用 shell 或 Git 忽略的根目录 `.env` 注入。Compose 只传递应用需要的变量。
+
+| 变量 | 用途 |
+| --- | --- |
+| `VIBIRDING_BUILD_SHA` | 构建参数。发布时从干净的 checkout 注入实际提交 SHA，例如 `VIBIRDING_BUILD_SHA="$(git rev-parse HEAD)" docker compose up --build`。缺省时探针标记为 `development`，SHA 为 `null`。 |
+| `POSTGRES_PASSWORD` | PostgreSQL 初始化口令。省略时使用 Compose 中已有的本地开发默认值。已有卷沿用创建时的数据库口令。 |
+| `VIBIRDING_DATABASE_URL` | 可选的容器连接串覆盖，传入应用时名为 `DATABASE_URL`。默认使用 Compose 内网的 `postgres:5432`。若口令含 URL 保留字符，在覆盖值中使用百分号编码后的口令。宿主机直接运行应用则配置 `.env.example` 所示的 `DATABASE_URL`。 |
+| `VIBIRDING_HTTP_PORT` | 宿主机入口端口，默认 `8000`，绑定 `127.0.0.1`。 |
+| `DEEPSEEK_API_KEY`、`HHO_API_KEY`、`EBIRD_API_KEY` | 按现有业务需要注入，迁移、探针和页面加载无需这些凭证。需导入物种名录时可在配置 eBird 凭证后运行 `docker compose exec app python scripts/import_ebird_taxonomy.py`。 |
+
+`curl -i http://127.0.0.1:8000/healthz` 只检查应用存活。
+`curl -i http://127.0.0.1:8000/readyz` 检查数据库连通性和迁移版本，并输出构建标识。
+用 `docker compose ps` 和 `docker compose logs app postgres` 定位故障。
+
+| 现象 | 定位 |
+| --- | --- |
+| 两个探针均无法连接 | 应用尚未监听。检查 Compose 服务状态及以下启动日志。 |
+| 就绪探针 `503 db_unavailable` 或启动日志 `status=db_unavailable` | 数据库无法访问。运行中的应用仍可通过存活探针，启动阶段的连接失败会终止启动。Compose 等待 PostgreSQL 健康期间可先看 PostgreSQL 日志。 |
+| 启动日志 `status=migration_failed` | 应用已连接数据库，迁移或迁移后的版本校验失败。启动终止。运行中的就绪探针也会报告 `503 migration_not_at_head`，表明库版本与代码 head 不一致。 |
+
+直接在源码目录运行同源服务时，先按下节安装 Python 依赖并配置 `DATABASE_URL`，再从仓库根目录运行。
+
+```bash
+(cd frontend && npm ci && npm run build)
+python -m uvicorn vibirding.api.deployment:create_service_app --factory --host 127.0.0.1 --port 8000
+```
+
+本机没有 Docker。B1 使用本地 Node/npm 生成构建产物，由真实 Uvicorn 同源提供，并用
+`dpkg -x` 从缓存包解包的 PostgreSQL 16.15 在 `/var/tmp` 启动一次性 loopback 实例，验证空库、
+离线整理与确认、停库及重启。`docker build` 和 `docker compose up` 的真实容器验证待在有
+Docker 的主机上补做。
+
+### 源码开发
+
 需要 Python 3.10+ 和本地 PostgreSQL。使用 Compose 时需要 Docker。启动 Web 前端还需要
 Node.js（本轮使用 24）和 npm。
 
@@ -343,7 +388,8 @@ evals/              # 固定用例 + run_evals.py 两档打分 + REPORT.md
 scripts/            # check_sX/check_v2_db 自检 + 少量专项手动入口
 docs/               # architecture.md（唯一事实来源）· STATUS.md（进度快照）
 data/               # gitignore：运行时 JSONL trace（按需自动创建）
-docker-compose.yml  # 本地 PostgreSQL 服务
+Dockerfile          # B1 前端构建和 Python 运行镜像
+docker-compose.yml  # B1 应用和 PostgreSQL 全栈
 frontend/           # Vite + React + TypeScript 双页 Web 应用
 ```
 

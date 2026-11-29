@@ -17,6 +17,7 @@ from fastapi import (
     status,
 )
 from fastapi.staticfiles import StaticFiles
+from starlette.types import Lifespan
 
 from .. import config
 from ..db.session import SessionFactory, build_session_factory
@@ -85,6 +86,8 @@ def create_app(
     media_dir: Path | None = None,
     parse_service: _ParsesPreview | None = None,
     batch_service: _ConfirmsBatch | None = None,
+    *,
+    lifespan: Lifespan[FastAPI] | None = None,
 ) -> FastAPI:
     """Build an injectable application without opening a database connection."""
     resolved_session_factory = session_factory or build_session_factory()
@@ -102,7 +105,7 @@ def create_app(
     observation_editor = ObservationEditService(resolved_session_factory)
     observation_deleter = ObservationDeleteService(resolved_session_factory)
     taxonomy = TaxonomyService(resolved_session_factory)
-    app = FastAPI(title="Vibirding API", version="2.0.0")
+    app = FastAPI(title="Vibirding API", version="2.0.0", lifespan=lifespan)
 
     def get_parse_service() -> _ParsesPreview:
         nonlocal active_parse_service
