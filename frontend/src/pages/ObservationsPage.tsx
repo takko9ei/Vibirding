@@ -1,6 +1,199 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { apiClient, type ApiClient } from '../api/client.ts'
+import type {
+  ObservationDetail as ObservationDetailType,
+  ObservationListQuery,
+  ObservationSummary,
+  ObservationUpdateRequest,
+} from '../api/types.ts'
+import { ConfirmDialog } from '../components/ConfirmDialog.tsx'
+import { EditObservationDialog } from '../components/EditObservationDialog.tsx'
+import { ObservationDetail } from '../components/ObservationDetail.tsx'
+import {
+  ObservationFilters,
+  type ObservationFilterValues,
+} from '../components/ObservationFilters.tsx'
+import { ObservationList } from '../components/ObservationList.tsx'
 
-export function ObservationsPage() {
+const emptyFilters: ObservationFilterValues = {
+  species: '',
+  place: '',
+  date_from: '',
+  date_to: '',
+}
+
+type LoadState = 'idle' | 'loading' | 'success' | 'error'
+
+interface ObservationsPageProps {
+  client?: ApiClient
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : '请求失败，请稍后重试。'
+}
+
+function isFiltered(values: ObservationFilterValues): boolean {
+  return Object.values(values).some((value) => value.trim() !== '')
+}
+
+function toObservationQuery(values: ObservationFilterValues): ObservationListQuery {
+  const query: ObservationListQuery = { limit: 20 }
+  const species = values.species.trim()
+  const place = values.place.trim()
+  if (species) query.species = species
+  if (place) query.place = place
+  if (values.date_from) query.date_from = values.date_from
+  if (values.date_to) query.date_to = values.date_to
+  return query
+}
+
+export function ObservationsPage({ client = apiClient }: ObservationsPageProps) {
+  const [filterValues, setFilterValues] = useState<ObservationFilterValues>(emptyFilters)
+  const [appliedFilters, setAppliedFilters] = useState<ObservationFilterValues>(emptyFilters)
+  const [filterError, setFilterError] = useState<string | null>(null)
+  const [items, setItems] = useState<ObservationSummary[]>([])
+  const [listState, setListState] = useState<LoadState>('idle')
+  const [listError, setListError] = useState<string | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [detail, setDetail] = useState<ObservationDetailType | null>(null)
+  const [detailState, setDetailState] = useState<LoadState>('idle')
+  const [detailError, setDetailError] = useState<string | null>(null)
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false)
+  const [editOpen, setEditOpen] = useState(false)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [deletePending, setDeletePending] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [pageMessage, setPageMessage] = useState<string | null>(null)
+  const listRequest = useRef(0)
+  const detailRequest = useRef(0)
+  const initialLoadStarted = useRef(false)
+
+  const loadDetail = useCallback(async (observationId: string) => {
+    const requestId = ++detailRequest.current
+    setDetailState('loading')
+    setDetailError(null)
+    try {
+      const response = await client.getObservation(observationId)
+      if (requestId !== detailRequest.current) return
+      setDetail(response)
+      setDetailState('success')
+    } catch (error) {
+      if (requestId !== detailRequest.current) return
+      setDetail(null)
+      setDetailError(message(error))
+      setDetailState('error')
+    }
+  }, [client])
+
+  const loadList = useCallback(async (
+    filters: ObservationFilterValues,
+    preferredId: string | null = null,
+    knownDetail: ObservationDetailType | null = null,
+  ) => {
+    const requestId = ++listRequest.current
+    detailRequest.current += 1
+    setListState('loading')
+    setListError(null)
+    try {
+      const response = await client.listObservations(toObservationQuery(filters))
+      if (requestId !== listRequest.current) return
+      setItems(response.items)
+      setListState('success')
+
+      const nextId =
+        preferredId && response.items.some((item) => item.observation_id === preferredId)
+          ? preferredId
+          : response.items[0]?.observation_id ?? null
+      setSelectedId(nextId)
+      if (!nextId) {
+        detailRequest.current += 1
+        setDetail(null)
+        setDetailState('idle')
+        setDetailError(null)
+      } else if (knownDetail && knownDetail.observation_id === nextId) {
+        detailRequest.current += 1
+        setDetail(knownDetail)
+        setDetailState('success')
+        setDetailError(null)
+      } else {
+        await loadDetail(nextId)
+      }
+    } catch (error) {
+      if (requestId !== listRequest.current) return
+      setListError(message(error))
+      setListState('error')
+    }
+  }, [client, loadDetail])
+
+  useEffect(() => {
+    if (initialLoadStarted.current) return
+    initialLoadStarted.current = true
+    void loadList(emptyFilters)
+  }, [loadList])
+
+  function submitFilters(values: ObservationFilterValues) {
+    if (values.date_from && values.date_to && values.date_from > values.date_to) {
+      setFilterError('开始日期不能晚于结束日期。')
+      return
+    }
+    setFilterError(null)
+    setPageMessage(null)
+    setAppliedFilters(values)
+    setMobileDetailOpen(false)
+    void loadList(values, selectedId)
+  }
+
+  function clearFilters() {
+    setFilterValues(emptyFilters)
+    setAppliedFilters(emptyFilters)
+    setFilterError(null)
+    setPageMessage(null)
+    setMobileDetailOpen(false)
+    void loadList(emptyFilters, selectedId)
+  }
+
+  function selectObservation(observationId: string) {
+    setSelectedId(observationId)
+    setMobileDetailOpen(true)
+    setPageMessage(null)
+    if (detail?.observation_id === observationId && detailState === 'success') return
+    setDetail(null)
+    void loadDetail(observationId)
+  }
+
+  async function saveObservation(update: ObservationUpdateRequest) {
+    if (!selectedId) throw new Error('没有选中的观察记录。')
+    const updated = await client.updateObservation(selectedId, update)
+    setDetail(updated)
+    setDetailState('success')
+    await loadList(appliedFilters, updated.observation_id, updated)
+  }
+
+  async function deleteObservation() {
+    if (!selectedId || deletePending) return
+    const deletingId = selectedId
+    setDeletePending(true)
+    setDeleteError(null)
+    try {
+      await client.deleteObservation(deletingId)
+      setItems((current) => current.filter((item) => item.observation_id !== deletingId))
+      setSelectedId(null)
+      setDetail(null)
+      setDetailState('idle')
+      setDeleteOpen(false)
+      setMobileDetailOpen(false)
+      setPageMessage('记录已删除；关联照片和原始批次仍然保留。')
+      await loadList(appliedFilters)
+    } catch (error) {
+      setDeleteError(message(error))
+    } finally {
+      setDeletePending(false)
+    }
+  }
+
+  const listLoading = listState === 'loading'
+
   return (
     <section className="workspace" aria-labelledby="observations-title">
       <div className="page-heading page-heading--records">
@@ -8,72 +201,89 @@ export function ObservationsPage() {
           <p className="eyebrow">FIELD ARCHIVE / 02</p>
           <h1 id="observations-title">观察记录</h1>
         </div>
-        <Link className="button button--compact" to="/">
-          ＋ 记一笔
-        </Link>
+        <Link className="button button--compact" to="/">＋ 记一笔</Link>
       </div>
 
-      <form
-        className="filters"
-        aria-label="筛选观察记录"
-        onSubmit={(event) => event.preventDefault()}
-      >
-        <label>
-          <span>鸟种</span>
-          <input name="species" placeholder="输入鸟种" type="search" />
-        </label>
-        <label>
-          <span>地点</span>
-          <input name="place" placeholder="输入地点" type="search" />
-        </label>
-        <label>
-          <span>开始日期</span>
-          <input name="date_from" type="date" />
-        </label>
-        <label>
-          <span>结束日期</span>
-          <input name="date_to" type="date" />
-        </label>
-        <button className="button button--filter" disabled type="submit">
-          筛选
-        </button>
-      </form>
+      <ObservationFilters
+        busy={listLoading}
+        error={filterError}
+        onChange={setFilterValues}
+        onClear={clearFilters}
+        onSubmit={submitFilters}
+        values={filterValues}
+      />
+
+      {pageMessage && <div className="success-box" role="status">{pageMessage}</div>}
+      {listError && (
+        <div className="error-box records-error" role="alert">
+          <div>
+            <strong>记录列表读取失败</strong>
+            <span>{listError}</span>
+            {items.length > 0 && <span>下面仍保留上一次成功读取的内容。</span>}
+          </div>
+          <button className="button button--secondary" onClick={() => void loadList(appliedFilters, selectedId)} type="button">
+            重试列表
+          </button>
+        </div>
+      )}
 
       <div className="records-grid">
         <section className="panel records-panel" aria-labelledby="list-title">
           <div className="panel__heading">
             <div>
               <p className="eyebrow">RECENT SIGHTINGS</p>
-              <h2 id="list-title">最近记录</h2>
+              <h2 id="list-title">{isFiltered(appliedFilters) ? '筛选结果' : '最近记录'}</h2>
             </div>
-            <span className="count-badge count-badge--purple">0 条</span>
+            <span className="count-badge count-badge--purple">
+              {listLoading && items.length > 0 ? '更新中…' : `${items.length} 条`}
+            </span>
           </div>
-          <div className="list-placeholder">
-            <span aria-hidden="true">◎</span>
-            <div>
-              <h3>记录列表等待加载</h3>
-              <p>之后可以在这里按鸟种、地点和日期筛选。</p>
-            </div>
-          </div>
+          <ObservationList
+            filtered={isFiltered(appliedFilters)}
+            items={items}
+            loading={listLoading}
+            onSelect={selectObservation}
+            selectedId={selectedId}
+          />
         </section>
 
-        <aside className="panel panel--mint detail-panel" aria-labelledby="detail-title">
-          <div className="panel__heading">
-            <div>
-              <p className="eyebrow">DETAIL</p>
-              <h2 id="detail-title">记录详情</h2>
-            </div>
-            <span className="number-stamp number-stamp--small">—</span>
-          </div>
-          <div className="detail-placeholder">
-            <span className="empty-state__mark empty-state__mark--small" aria-hidden="true">
-              ↗
-            </span>
-            <h3>选择一条观察记录</h3>
-            <p>照片、地点、数量和原始笔记会在这里展开。</p>
-          </div>
-        </aside>
+        <ObservationDetail
+          detail={detail}
+          error={detailError}
+          loading={detailState === 'loading'}
+          mobileOpen={mobileDetailOpen}
+          onCloseMobile={() => setMobileDetailOpen(false)}
+          onDelete={() => {
+            setDeleteError(null)
+            setDeleteOpen(true)
+          }}
+          onEdit={() => setEditOpen(true)}
+          onRetry={() => selectedId && void loadDetail(selectedId)}
+        />
       </div>
+
+      {editOpen && (
+        <EditObservationDialog
+          client={client}
+          detail={detail}
+          onClose={() => setEditOpen(false)}
+          onSave={saveObservation}
+          open
+        />
+      )}
+      <ConfirmDialog
+        confirmLabel="确认删除这条记录"
+        description={`将删除“${detail?.species_label ?? '待确认物种'}”这条观察记录。照片文件和原始批次不会被删除。`}
+        error={deleteError}
+        onCancel={() => {
+          setDeleteOpen(false)
+          setDeleteError(null)
+        }}
+        onConfirm={() => void deleteObservation()}
+        open={deleteOpen}
+        pending={deletePending}
+        title="确定删除这条记录？"
+      />
     </section>
   )
 }

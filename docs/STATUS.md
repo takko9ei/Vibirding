@@ -26,7 +26,8 @@
 - v2 **3.8 API 总体验收已实现、验证并提交**。
 - v2 **3.9 React 基础工程已实现、验证并提交**。
 - 原始需求中遗漏的 **2.6 v2 固定 eval 已补齐、验证并提交**。
-- v2 **3.10 React 输入流程已实现并通过自动验收，当前等待 review**。
+- v2 **3.10 React 输入流程已实现、验证并提交**。
+- v2 **3.11 React 管理流程已实现并通过自动验收，当前等待 review**。
 
 ## v2 第 1 步已交付
 
@@ -63,6 +64,10 @@ JSONB `flags` 和可空 `user_id`。本切片未引入批量、照片、物种�
 | 3.10 React 输入流程自动验收 | 7/7 |
 | 3.10 TypeScript / lint / production build | 全部通过 |
 | 3.10 本地网页入口 | HTTP 200 |
+| 3.11 React 管理流程自动验收 | 8/8 |
+| 3.10–3.11 React 自动验收合计 | 15/15 |
+| 3.11 TypeScript / lint / production build | 全部通过 |
+| 3.11 `/observations` 本地网页入口 | HTTP 200 |
 | 2.6 v2 固定离线 eval | 6/6 |
 | 2.6 本轮回归（v2 领域 + v1 eval） | 169/169 |
 | 2.6 本轮全部自动检查 | 175/175 |
@@ -264,6 +269,23 @@ JSONB `flags` 和可空 `user_id`。本切片未引入批量、照片、物种�
   编辑、照片改派、显式确认、部分成功以及 pending 防重复；typecheck、lint、build 全部通过。
 - 本轮复跑 v1 离线 eval 13/13、v2 固定 eval 6/6；未调用 DeepSeek、懂鸟或 eBird 网络。
 
+## v2 3.11 本次交付
+
+- “观察记录”页面进入后读取最近 20 条，按后端顺序展示缩略图、物种、日期/时段、地点、数量
+  和照片数；自动读取首条详情，用户切换记录时只接受最后一次详情响应。
+- 筛选已接通物种、地点和起止日期，支持清除筛选；开始日期晚于结束日期时直接提示。首次加载、
+  更新、初始空库、筛选无结果、列表错误和详情错误均有独立的可恢复页面状态。
+- 详情展示全部照片、观测字段、source、confidence、flags，以及 session 的整篇原始笔记和状态；
+  手机点击记录时复用同一组件打开全宽详情层，不增加路由。
+- 编辑对话框覆盖 PATCH 允许的字段；物种输入变化会清除旧 ID，并在停顿后查询本地名录。选择
+  候选保存规范名和 ID，自由文字保存为无 ID label；失败保留编辑内容，成功后按当前筛选刷新。
+- 删除必须经过包含目标信息的二次确认；失败留在对话框中重试，pending 防重复。成功后刷新列表
+  并明确说明只删除记录，照片和原始 session 仍然保留。
+- 新增 8 条管理流程测试，与 3.10 合计 15/15；覆盖默认/筛选空态、列表与详情失败重试、乱序
+  详情、物种联想、编辑失败/成功、删除确认/失败/防重复，以及移动端详情开关。
+- `npm run typecheck`、`npm run lint`、`npm run build` 全部通过；本轮复跑 v1 离线 eval 13/13、
+  v2 固定 eval 6/6，未调用 DeepSeek、懂鸟或 eBird 网络。
+
 ## 运行要求
 
 1. `.env` 设置 `DATABASE_URL`；本地默认值见根目录 `.env.example`。
@@ -292,7 +314,7 @@ PostgreSQL volume 持久保存数据；`docker compose down -v` 会删除该 vol
 - `scripts/check_v2_observation_delete_api.py`：3.6 删除响应、关系解除、审计/媒体保留和 v1 删除验证。
 - `scripts/check_v2_species_api.py`：3.7 名称搜索、相关度排序、参数边界和零副作用验证。
 - `scripts/check_v2_api_acceptance.py`：3.8 真实 Uvicorn、完整 API 生命周期、OpenAPI 与隔离清理验收。
-- `frontend/`：3.9–3.10 React 应用与输入流程；`npm test` / `npm run typecheck` /
+- `frontend/`：3.9–3.11 React 双页应用与业务流程；`npm test` / `npm run typecheck` /
   `npm run lint` / `npm run build` 验证。
 - `scripts/import_ebird_taxonomy.py`：从 eBird API 幂等导入当前物种名录。
 - `scripts/db_test_support.py`：测试 schema 隔离。
@@ -305,5 +327,5 @@ PostgreSQL volume 持久保存数据；`docker compose down -v` 会删除该 vol
 
 ## 当前 review 边界
 
-当前只 review 3.10 React 输入流程；通过并提交后，下一个开发切片是 3.11 React 管理流程。
-固定后续顺序为 `review/提交 3.10 → 3.11 → 3.12 → 4`，不得跳步或临时改号。
+当前只 review 3.11 React 管理流程；通过并提交后，下一个开发切片是 3.12 前端总体验收。
+固定后续顺序为 `review/提交 3.11 → 3.12 → 4`，不得跳步或临时改号。
