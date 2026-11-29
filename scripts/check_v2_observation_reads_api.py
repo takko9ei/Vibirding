@@ -393,7 +393,12 @@ with TemporaryDirectory(prefix="vibirding-observation-reads-") as temp_dir:
             missing_id = str(uuid4())
             missing = client.get(f"/api/observations/{missing_id}")
             check("未知 observation 返回 404", missing.status_code == 404)
-            check("404 包含查询 ID", missing_id in missing.json()["detail"])
+            check(
+                "404 指引刷新列表且不回显查询 ID",
+                "刷新列表" in missing.json()["detail"]
+                and missing_id not in missing.text
+                and missing.json()["category"] == "web",
+            )
 
             invalid_cases = [
                 ("limit=0 返回 422", {"limit": 0}),

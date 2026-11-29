@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+from typing import Protocol
 from uuid import UUID
 
 from ..db.repository import PhotoRepository
 from ..db.session import SessionFactory
-from ..schemas import ParseResult, PhotoInput
+from ..schemas import DraftObservation, ParseResult, PhotoInput
 from .assembly import ParseAssemblyService
-from .parse import PhotoPreprocessService, TextSplitService
+from .parse import PhotoPreprocessService
+
+
+class _SplitsText(Protocol):
+    def split(self, text: str) -> list[DraftObservation]: ...
 
 
 class ParsePreviewError(ValueError):
@@ -30,7 +35,7 @@ class ParsePreviewService:
     def __init__(
         self,
         session_factory: SessionFactory,
-        text_splitter: TextSplitService,
+        text_splitter: _SplitsText,
         photo_preprocessor: PhotoPreprocessService,
         assembly: ParseAssemblyService,
     ) -> None:

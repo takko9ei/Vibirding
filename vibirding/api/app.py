@@ -4,19 +4,21 @@ from __future__ import annotations
 
 from datetime import date
 from pathlib import Path
+from threading import Lock
+from time import perf_counter
 from typing import Annotated, Protocol
 from uuid import UUID
 
 from fastapi import (
     FastAPI,
     File,
-    HTTPException,
     Query,
     Response,
     UploadFile,
     status,
 )
 from fastapi.staticfiles import StaticFiles
+from openai import APIError, APIResponseValidationError
 from starlette.types import Lifespan
 
 from .. import config
@@ -24,7 +26,9 @@ from ..db.session import SessionFactory, build_session_factory
 from ..llm.deepseek_client import DeepSeekClient, DeepSeekError
 from ..schemas import (
     BatchWriteResult,
+    BirdIdResult,
     ConfirmedBatch,
+    DraftObservation,
     MediaUploadResponse,
     ObservationCreateRequest,
     ObservationDetail,
@@ -71,6 +75,17 @@ from ..services.preview import (
 )
 from ..services.taxonomy import TaxonomyQueryError, TaxonomyService
 from ..tools.bird_id import BirdIdTool
+from .diagnostics import (
+    RECOGNITION_FAILED_MESSAGE,
+    ErrorResponse,
+    Outcome,
+    RequestProblem,
+    Stage,
+    configure_web_logging,
+    install_diagnostics,
+    log_event,
+    model_failure,
+)
 
 
 class _ParsesPreview(Protocol):
@@ -90,6 +105,7 @@ def create_app(
     lifespan: Lifespan[FastAPI] | None = None,
 ) -> FastAPI:
     """Build an injectable application without opening a database connection."""
+    configure_web_logging()
     resolved_session_factory = session_factory or build_session_factory()
     resolved_media_dir = (media_dir or config.MEDIA_DIR).resolve()
     resolved_media_dir.mkdir(parents=True, exist_ok=True)
@@ -98,6 +114,7 @@ def create_app(
         resolved_media_dir,
     )
     active_parse_service = parse_service
+    parse_service_lock = Lock()
     active_batch_service = batch_service or BatchWriteService(
         resolved_session_factory
     )
@@ -105,13 +122,20 @@ def create_app(
     observation_editor = ObservationEditService(resolved_session_factory)
     observation_deleter = ObservationDeleteService(resolved_session_factory)
     taxonomy = TaxonomyService(resolved_session_factory)
-    app = FastAPI(title="Vibirding API", version="2.0.0", lifespan=lifespan)
+    app = FastAPI(
+        title="Vibirding API",
+        version="2.0.0",
+        lifespan=lifespan,
+        responses={code: {"model": ErrorResponse} for code in (422, 500, 503)},
+    )
+    install_diagnostics(app)
 
     def get_parse_service() -> _ParsesPreview:
         nonlocal active_parse_service
-        if active_parse_service is None:
-            active_parse_service = _build_parse_service(resolved_session_factory)
-        return active_parse_service
+        with parse_service_lock:
+            if active_parse_service is None:
+                active_parse_service = _build_parse_service(resolved_session_factory)
+            return active_parse_service
 
     @app.post(
         "/api/media",
@@ -136,21 +160,12 @@ def create_app(
                 photo.filename or "",
                 photo.content_type or "",
             )
-        except UnsupportedMediaTypeError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-                detail=str(exc),
-            ) from exc
-        except MediaTooLargeError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                detail=str(exc),
-            ) from exc
-        except MediaValidationError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=str(exc),
-            ) from exc
+        except UnsupportedMediaTypeError:
+            raise RequestProblem(415, "当前只支持 JPEG 图片，请选择 JPEG 后重试。") from None
+        except MediaTooLargeError:
+            raise RequestProblem(413, "图片超过 2 MiB，请缩小后重试。") from None
+        except MediaValidationError:
+            raise RequestProblem(400, "无法读取上传图片，请选择有效的 JPEG 后重试。") from None
 
         response.status_code = (
             status.HTTP_201_CREATED if stored.created else status.HTTP_200_OK
@@ -167,32 +182,23 @@ def create_app(
         responses={
             status.HTTP_404_NOT_FOUND: {"description": "Media not found"},
             status.HTTP_502_BAD_GATEWAY: {
-                "description": "Text model or structured response failed"
+                "description": "Text model or structured response failed",
+                "model": ErrorResponse,
             },
         },
     )
     def parse_preview(request: ParseRequest) -> ParseResult:
+        started = perf_counter()
         try:
             return get_parse_service().parse(request.text, request.media_ids)
-        except ParseMediaNotFoundError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=str(exc),
-            ) from exc
-        except (TextSplitError, DeepSeekError) as exc:
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=str(exc),
-            ) from exc
-        except (
-            ParsePreviewError,
-            PhotoPreprocessError,
-            ParseAssemblyError,
-        ) as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=str(exc),
-            ) from exc
+        except ParseMediaNotFoundError:
+            raise RequestProblem(404, "找不到所选照片，请重新上传后再整理。") from None
+        except TextSplitError:
+            raise model_failure(Stage.MODEL_STRUCTURE, started) from None
+        except (DeepSeekError, APIError, TimeoutError) as exc:
+            raise _model_call_failure(exc, started) from None
+        except (ParsePreviewError, PhotoPreprocessError, ParseAssemblyError):
+            raise RequestProblem(400, "整理请求无效，请检查笔记和照片后重试。") from None
 
     @app.post(
         "/api/observations",
@@ -220,21 +226,14 @@ def create_app(
         )
         try:
             return active_batch_service.confirm(batch)
-        except BatchMediaNotFoundError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=str(exc),
-            ) from exc
-        except (BatchMediaConflictError, BatchTokenConflictError) as exc:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=str(exc),
-            ) from exc
-        except BatchConfirmationError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=str(exc),
-            ) from exc
+        except BatchMediaNotFoundError:
+            raise RequestProblem(404, "找不到本批次的照片，请重新上传并整理后确认。") from None
+        except BatchMediaConflictError:
+            raise RequestProblem(409, "照片已归属其他批次，请调整选择后重试。") from None
+        except BatchTokenConflictError:
+            raise RequestProblem(409, "确认请求与原批次不一致，请重新检查草稿后确认。") from None
+        except BatchConfirmationError:
+            raise RequestProblem(400, "批次确认无效，请检查草稿和照片后再确认。") from None
 
     @app.get(
         "/api/observations",
@@ -255,11 +254,8 @@ def create_app(
                 date_from=date_from,
                 date_to=date_to,
             )
-        except ObservationQueryError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=str(exc),
-            ) from exc
+        except ObservationQueryError:
+            raise RequestProblem(400, "查询条件无效，请检查日期范围后重试。") from None
 
     @app.get(
         "/api/observations/{observation_id}",
@@ -271,11 +267,8 @@ def create_app(
     def get_observation(observation_id: UUID) -> ObservationDetail:
         try:
             return observation_reader.get_observation(observation_id)
-        except ObservationNotFoundError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=str(exc),
-            ) from exc
+        except ObservationNotFoundError:
+            raise RequestProblem(404, "找不到这条记录，请刷新列表后重试。") from None
 
     @app.patch(
         "/api/observations/{observation_id}",
@@ -296,16 +289,12 @@ def create_app(
                 observation_id,
                 request,
             )
-        except (ObservationNotFoundError, ObservationSpeciesNotFoundError) as exc:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=str(exc),
-            ) from exc
-        except ObservationVersionConflictError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=str(exc),
-            ) from exc
+        except ObservationNotFoundError:
+            raise RequestProblem(404, "找不到这条记录，请刷新列表后重试。") from None
+        except ObservationSpeciesNotFoundError:
+            raise RequestProblem(404, "找不到所选物种，请重新选择后重试。") from None
+        except ObservationVersionConflictError:
+            raise RequestProblem(409, "记录已更新，请刷新") from None
 
     @app.delete(
         "/api/observations/{observation_id}",
@@ -318,11 +307,8 @@ def create_app(
     def delete_observation(observation_id: UUID) -> Response:
         try:
             observation_deleter.delete_observation(observation_id)
-        except ObservationNotFoundError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=str(exc),
-            ) from exc
+        except ObservationNotFoundError:
+            raise RequestProblem(404, "找不到这条记录，请刷新列表后重试。") from None
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     @app.get(
@@ -335,11 +321,8 @@ def create_app(
     ) -> SpeciesSearchResponse:
         try:
             return taxonomy.search(q, limit)
-        except TaxonomyQueryError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=str(exc),
-            ) from exc
+        except TaxonomyQueryError:
+            raise RequestProblem(400, "请输入有效的物种名称后重试。") from None
 
     app.mount(
         "/media",
@@ -350,12 +333,66 @@ def create_app(
 
 
 def _build_parse_service(session_factory: SessionFactory) -> ParsePreviewService:
-    """Lazily compose real providers so media upload starts without AI keys."""
+    """Compose Web adapters; only a text split requires a model client."""
     taxonomy = TaxonomyService(session_factory)
     matching = DryRunMatchingService(taxonomy)
     return ParsePreviewService(
         session_factory=session_factory,
-        text_splitter=TextSplitService(DeepSeekClient()),
-        photo_preprocessor=PhotoPreprocessService(BirdIdTool()),
+        text_splitter=_WebTextSplitter(),
+        photo_preprocessor=PhotoPreprocessService(_WebBirdIdentifier(BirdIdTool())),
         assembly=ParseAssemblyService(matching),
     )
+
+
+def _model_call_failure(error: Exception, started: float) -> RequestProblem:
+    if isinstance(error, APIResponseValidationError) or isinstance(error.__cause__, APIResponseValidationError):
+        return model_failure(Stage.MODEL_STRUCTURE, started)
+    return model_failure(Stage.MODEL_REQUEST, started)
+
+
+class _WebTextSplitter:
+    def __init__(self) -> None:
+        self._splitter: TextSplitService | None = None
+        self._lock = Lock()
+
+    def split(self, text: str) -> list[DraftObservation]:
+        with self._lock:
+            if self._splitter is None:
+                started = perf_counter()
+                try:
+                    self._splitter = TextSplitService(DeepSeekClient())
+                except Exception:
+                    raise model_failure(Stage.MODEL_INIT, started) from None
+                log_event(Stage.MODEL_INIT, Outcome.MODEL_OK, started)
+            splitter = self._splitter
+        started = perf_counter()
+        try:
+            return splitter.split(text)
+        except (DeepSeekError, APIError, TimeoutError) as exc:
+            raise _model_call_failure(exc, started) from None
+        except (ValueError, IndexError, AttributeError, TypeError):
+            # Payload conversion and text split validation both run inside split().
+            raise model_failure(Stage.MODEL_STRUCTURE, started) from None
+
+
+class _WebBirdIdentifier:
+    def __init__(self, provider: BirdIdTool) -> None:
+        self._provider = provider
+
+    def identify(self, image_path: str) -> BirdIdResult:
+        started = perf_counter()
+        try:
+            result = self._provider.identify(image_path)
+        except Exception:
+            result = BirdIdResult(status="failed")
+        if result.status == "failed":
+            log_event(Stage.RECOGNITION, Outcome.RECOGNITION_FAILED, started)
+            return BirdIdResult(status="failed", message=RECOGNITION_FAILED_MESSAGE)
+        outcome = (
+            Outcome.IDENTIFIED
+            if result.status == "identified" and result.targets and result.targets[0]
+            else Outcome.UNRECOGNIZED
+        )
+        # The provider uses fixed messages for a successful search with no candidate.
+        log_event(Stage.RECOGNITION, outcome, started)
+        return result

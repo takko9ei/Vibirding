@@ -315,8 +315,10 @@ with TemporaryDirectory(prefix="vibirding-observations-api-") as temp_dir:
             )
             check("未知媒体返回 404", unknown_media.status_code == 404)
             check(
-                "404 包含未知 ID",
-                unknown_media_id in unknown_media.json()["detail"],
+                "404 指引重新上传且不回显媒体 ID",
+                "重新上传" in unknown_media.json()["detail"]
+                and unknown_media_id not in unknown_media.text
+                and unknown_media.json()["category"] == "web",
             )
 
             owned_media = client.post(

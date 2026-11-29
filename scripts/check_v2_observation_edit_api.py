@@ -235,7 +235,13 @@ with TemporaryDirectory(prefix="vibirding-observation-edit-") as temp_dir:
                     "species_id": str(unknown_species),
                 },
             )
-            check("未知 species_id 返回 404", rollback.status_code == 404 and str(unknown_species) in rollback.text)
+            check(
+                "未知 species_id 返回 404，指引重新选择且不回显 ID",
+                rollback.status_code == 404
+                and "重新选择" in rollback.json()["detail"]
+                and rollback.json()["category"] == "web"
+                and str(unknown_species) not in rollback.text,
+            )
             after_failures = client.get(f"/api/observations/{first_id}").json()
             check("失败请求没有部分更新", after_failures == before_failures)
 
