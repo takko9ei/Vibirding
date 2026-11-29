@@ -103,7 +103,7 @@ export const apiClient = {
   listObservations(query: ObservationListQuery = {}): Promise<ObservationListResponse> {
     const params = new URLSearchParams()
     Object.entries(query).forEach(([key, value]) => {
-      if (value !== undefined && value !== '') {
+      if (value !== undefined && (value !== '' || key === 'cursor')) {
         params.set(key, String(value))
       }
     })

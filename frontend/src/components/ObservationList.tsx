@@ -69,6 +69,7 @@ export function ObservationList({
               <span className="observation-row__facts">
                 <strong>{item.count === null ? '数量 —' : `${item.count} 只`}</strong>
                 <span>{item.photo_count} 张照片</span>
+                <span>{item.species_id ? '规范物种' : item.species_label ? '自由标签' : '待确认'}</span>
                 {selected && <span className="observation-row__selected-label">已选择</span>}
               </span>
             </button>

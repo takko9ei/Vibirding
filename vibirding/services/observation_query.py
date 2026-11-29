@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import base64
+import hashlib
+import json
+from dataclasses import asdict, dataclass
 from datetime import date
 from uuid import UUID
 
 
 class ObservationQueryError(ValueError):
     """The requested query falls outside the supported read contract."""
+
+
+class ObservationCursorError(ObservationQueryError):
+    """The cursor is invalid for the requested filters."""
 
 
 @dataclass(frozen=True)
@@ -20,9 +27,9 @@ class ObservationFilters:
     require_obs_date: bool = False
     species_id: UUID | None = None
 
-    def __post_init__(self) -> None:
-        if self.species_id is not None:
-            raise ObservationQueryError("species_id filtering is not supported")
+    def digest(self) -> str:
+        payload = json.dumps(asdict(self), sort_keys=True, separators=(",", ":"), default=str)
+        return hashlib.sha256(payload.encode()).hexdigest()
 
     @classmethod
     def for_legacy_log(
@@ -56,15 +63,45 @@ class ObservationPage:
 
 @dataclass(frozen=True)
 class ObservationCursor:
-    """Reserved exclusive sequence boundary for descending traversal."""
+    """Exclusive sequence boundary for one set of filters."""
 
     sequence_no: int
+    filters_digest: str
+
+    def encode(self) -> str:
+        payload = json.dumps([1, self.sequence_no, self.filters_digest], separators=(",", ":"))
+        return base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
+
+    @classmethod
+    def decode(cls, token: str) -> ObservationCursor:
+        if len(token) > 128:
+            raise ObservationCursorError("invalid cursor")
+        try:
+            payload = base64.b64decode(token + "=" * (-len(token) % 4), altchars=b"-_", validate=True)
+            version, sequence_no, digest = json.loads(payload)
+        except (ValueError, TypeError) as error:
+            raise ObservationCursorError("invalid cursor") from error
+        if (
+            type(version) is not int or version != 1
+            or type(sequence_no) is not int or not -(2**63) <= sequence_no < 2**63
+            or not isinstance(digest, str)
+        ):
+            raise ObservationCursorError("invalid cursor")
+        cursor = cls(sequence_no, digest)
+        if cursor.encode() != token:
+            raise ObservationCursorError("invalid cursor")
+        return cursor
 
 
 @dataclass(frozen=True)
 class ObservationListQuery:
     filters: ObservationFilters
     page: ObservationPage
+    cursor: ObservationCursor | None = None
+
+    def __post_init__(self) -> None:
+        if self.cursor is not None and self.cursor.filters_digest != self.filters.digest():
+            raise ObservationCursorError("cursor filters do not match")
 
     @classmethod
     def for_web(
@@ -75,6 +112,8 @@ class ObservationListQuery:
         species: str | None,
         date_from: date | None,
         date_to: date | None,
+        species_id: UUID | None = None,
+        cursor: str | None = None,
     ) -> ObservationListQuery:
         page = ObservationPage(limit=limit)
         if date_from is not None and date_to is not None and date_from > date_to:
@@ -85,6 +124,8 @@ class ObservationListQuery:
                 species_label=(species or "").strip() or None,
                 date_from=date_from.isoformat() if date_from is not None else None,
                 date_to=date_to.isoformat() if date_to is not None else None,
+                species_id=species_id,
             ),
             page=page,
+            cursor=ObservationCursor.decode(cursor) if cursor is not None else None,
         )

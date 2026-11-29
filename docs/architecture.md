@@ -17,7 +17,7 @@
 **2.1–2.6 和 3.1–3.12 已完成并提交。** 3.12 随 PR #1 合并至 `v2`，合并提交
 `622401d` 是第 4 步复验基线，`5ac62b3` 为已标记的 `v2.0`。v2 遗留项 W1–W7 已随
 `2225360` 提交，发布证据见 [发布候选报告](handover/DEVELOPMENT_STATUS.md)。当前切片为
-**v3 C1**，范围以 [v3 审计 §4 C1](handover/V3_AUDIT_AND_PLAN.md#阶段-c--记录经历与列表)
+**v3 C2**，范围以 [v3 审计 §4 C2](handover/V3_AUDIT_AND_PLAN.md#阶段-c--记录经历与列表)
 和本文第 10 节为准。
 
 **不迁移旧数据。** v1 真实 `data/` 为空；这次是 schema migration，不是数据 migration。
@@ -157,7 +157,8 @@ Vibirding/
     ├── import_ebird_taxonomy.py           # 名录导入及预演
     ├── cleanup_orphan_media.py            # 孤儿媒体预演及清理
     ├── check_v3_b3_diagnostics.py         # B3：隔离服务故障注入和哨兵扫描
-    └── check_v3_c1_observation_queries.py # C1：同一合成夹具对比 B3 与 C1
+    ├── check_v3_c1_observation_queries.py # 同一合成夹具核对 B3、C1 与 C2 的兼容行为
+    └── check_v3_c2_observation_lists.py   # C2：合成数据及浏览器验收 T-05–T-07
 ```
 
 ---
@@ -706,8 +707,10 @@ GET /api/observations
     ?limit=20
     &place=<substring>
     &species=<substring>
+    &species_id=<uuid>
     &date_from=YYYY-MM-DD
     &date_to=YYYY-MM-DD
+    &cursor=<token>
 -> 200 ObservationListResponse
 
 GET /api/observations/{observation_id}
@@ -719,8 +722,7 @@ GET /api/observations/{observation_id}
   返回 400。空白 place/species 等同未筛选；非空 place/species 对已确认时保存的展示文本做
   大小写敏感子串过滤，并将 `%` / `_` 当普通字符，不能改变 v1 查询语义。
 - 列表按 `observations.sequence_no DESC` 返回最新记录，独立于 v1 `Log.query()` 的正序兼容
-  契约。3.4 不引入 offset/cursor/total count；响应使用 `{items: [...]}` 信封，给后续分页保留
-  扩展空间，但 `items` 只表示本次实际返回值。
+  契约。C2 扩展查询参数及响应信封，见 §6.18。`items` 只表示本次实际返回值。
 - `ObservationSummary` 只提供管理列表所需字段；`species` 数据库兼容列对外命名为
   `species_label`。`photo_count` 是关联照片数，`thumbnail_url` 取按内容哈希稳定排序后的首张
   照片；没有照片时分别为 0 / null。
@@ -868,22 +870,34 @@ GET /api/species?q=<query>&limit=20
 
 ---
 
-### 6.18 C1 观测读服务契约
+### 6.18 C1/C2 观测读服务、游标及组合筛选契约
 
 | 类型 | 字段与语义 |
 | --- | --- |
-| `ObservationFilters` | `place`、`species_label`、`date_from`、`date_to` 为可空文本，`require_obs_date: bool` 表示仅排除 NULL。`species_id: UUID \| None` 为规范物种身份的预留条件，C1 只接受 `None`。 |
-| `ObservationPage` | `limit: int = 20`，范围 1–100。`offset: int = 0`，C1 只接受 0，表示从首条开始。 |
-| `ObservationCursor` | `sequence_no: int` 表示降序读取时上一页最后一条的排他边界。C1 只定义类型，由 C2 决定游标编码、条件绑定和执行契约。 |
-| `ObservationListQuery` | 封装 `filters: ObservationFilters` 和 `page: ObservationPage`，由 `ObservationReadService.list_observations` 消费。 |
+| `ObservationFilters` | `place`、`species_label`、`date_from`、`date_to` 为可空文本，`require_obs_date: bool` 表示仅排除 NULL。`species_id: UUID \| None` 按观测保存的规范身份精确匹配。 |
+| `ObservationPage` | `limit: int = 20`，范围 1–100。`offset: int = 0` 仍只接受 0。 |
+| `ObservationCursor` | `sequence_no: int` 是上一页最后一条的排他边界，`filters_digest: str` 绑定生效的筛选条件。 |
+| `ObservationListQuery` | 包含 `filters: ObservationFilters`、`page: ObservationPage` 及可空 `cursor: ObservationCursor`，由 `ObservationReadService.list_observations` 消费。 |
 
-- `GET /api/observations` 保留 §6.12 的 HTTP 参数和 B3 固定错误响应，由 `ObservationListQuery.for_web`
-  把日期转为 ISO 文本并校验范围，移除地点和物种展示名两端空白。`species_id` 和 `offset` 仍按未知
-  HTTP 参数处理。响应只有 `items`，条数是返回的切片长度。B3 基线的 SQL、§6.12 和 3.4 验收均使用
-  `sequence_no DESC`，即使记录时间戳与插入次序不同。审计 §2.1 的时间戳排序描述与基线有出入。
-- 地点和物种展示名沿用大小写敏感的字面子串，转义 `%`、`_` 和转义字符。自由标签及已映射行均
-  按保存的展示值匹配。日期范围对原始 `obs_date` 文本进行包含端点的比较，数据库按相同文本规则
-  比较坏日期。任一日期界限都会排除 NULL，无日期条件时保留 NULL 和坏日期。
+- `GET /api/observations` 在 §6.12 参数上增加可选的 `species_id` 和 `cursor`。
+  `ObservationListQuery.for_web` 把日期转为 ISO 文本并校验范围，去除地点和展示名两端空白。
+  UUID 格式非法返回 422，合法 UUID 无命中返回空页。HTTP `offset` 仍作为未知参数忽略，保持
+  C1 的行为。所有成功响应包含 `{items, next_cursor, has_more}`。
+- 所有筛选条件取交集。`species_id` 直接匹配观测外键，无规范 ID 的旧标签不会命中。
+  `species` 和地点沿用大小写敏感的字面子串，转义 `%`、`_` 和转义字符。`species` 对有
+  或无规范 ID 的记录均按保存的展示值匹配。响应原样保留 `species_label`，用已有的
+  `species_id` 区分规范物种与自由标签；无展示值也无 ID 时标为待确认。读取不会回填或改写标签。
+  日期范围对原始 `obs_date` 文本进行包含端点的比较，坏日期仍按文本比较。任一日期界限
+  排除 NULL，无日期条件时保留 NULL 和坏日期。
+- 游标使用无填充的 Base64URL 编码，内容是带版本的 JSON 数组
+  `[1, sequence_no, filters_digest]`。摘要是生效筛选条件的规范 JSON（键排序，UUID 为标准文本）
+  的 SHA-256，包含地点、展示标签、规范 ID、日期界限和 `require_obs_date`；页大小与详情选择
+  不参与绑定。游标是只读查询边界，无需密钥或会话。格式非法、版本不识别或摘要不符时返回
+  B3 错误信封及 400「分页游标无效，请从第一页重新查询。」。
+- SQL 使用唯一的 `sequence_no DESC`，有游标时加 `sequence_no < cursor.sequence_no`。
+  服务读取 `limit + 1` 条判断 `has_more`，只为本页 `items` 批量取照片。后面仍有记录时
+  以本页最后一条生成 `next_cursor`，末页与空页为 `null`。后续页无需读取边界记录，故翻页
+  期间插入更新记录或删除已读记录，不影响游标之后仍符合条件的旧项。
 - CLI 的 `read_log → Log.query` 只借用 `ObservationFilters.for_legacy_log` 与 repository 的过滤谓词。
   地点和标签保持原值，空字符串仍匹配该列所有非 NULL 文本。无 `..` 的日期串不加日期条件。
   有 `..` 时在第一处切开，两端去空白并允许为空或为任意文本，至少排除 NULL。CLI 继续按
@@ -1050,14 +1064,22 @@ React 实现应以共享设计 token 和可复用业务组件表达上述设计�
 
 ### 8.9 第 3.11 步 React 管理流程契约
 
-- `观察记录`进入时调用 `GET /api/observations?limit=20`，列表始终以后端返回顺序为准。筛选表单
-  只提交非空的 species、place、date_from、date_to；提交后重新请求列表，“清除筛选”恢复默认
-  查询。开始日期晚于结束日期时在前端直接显示表单错误，但后端仍是查询校验的最终权威。
+- `观察记录`按 §6.18 每页请求 20 条，按后端顺序显示。“下一页”使用返回的游标，支持回到
+  已访问的上一页，直接打开较后页时可以回到第一页。筛选表单支持地点、日期、展示标签和从
+  本地名录挑选的规范物种。选候选时清除作为搜索词的展示标签；之后可另填标签取交集。列表
+  行显示“规范物种”或“自由标签”。提交和清除筛选从第一页查询。反向日期在表单中直接报错。
+- React Router 继续使用 `/observations`。查询参数 `place`、`species`、`species_id`、
+  `date_from`、`date_to` 表示已应用条件，`cursor` 定位当前页；可选 `species_name` 只回显
+  所选名录项，查询以 UUID 为准。`observation_id` 定位明确选中的详情，即使记录在当前页之外，
+  也按 UUID 请求。带 `observation_id` 时直接打开详情，`view=list` 表示返回列表但保留选中项。
+  打开/关闭详情、刷新、浏览器前进后退均还原对应 URL 的状态。筛选和换页清除旧选择，返回列表
+  保留当前页、筛选和选中项。不在本页的选中记录可从列表页重新打开。无效游标显示错误并提供
+  回到第一页的操作。
 - 列表必须分别呈现首次加载、刷新中、初始空库、筛选无结果和加载失败。筛选或刷新失败时保留
   已有可用内容并提供显式重试；请求重叠时只有最后一次请求可更新页面。每行使用按钮语义，展示
   缩略图/占位、物种、日期/时段、地点、数量和照片数，选中态同时改变背景、边框和文字标记。
-- 成功列表默认选中仍存在的原选项，否则选中第一条，并调用 `GET /api/observations/{id}` 加载详情；
-  空列表清空详情。详情请求有独立 loading、错误和重试状态，旧请求不得覆盖用户后来选择的记录。
+- URL 无明确选择时，列表首条作为默认详情预览，点击记录后写入选中 UUID 并标记该行，空列表清空
+  默认预览。详情请求有独立的加载、错误和重试状态，旧请求不得覆盖用户后来选择的记录。
   详情展示全部照片、业务字段、flags/source/confidence，以及可空 session 的原始整篇笔记和状态。
 - 编辑在当前路由的对话框完成，开放 3.5 允许的 place、obs_date、time_of_day、species、count、
   behavior、raw_note、confidence 和 flags。物种输入变动立即清空旧 `species_id`；停顿后调用
@@ -1066,9 +1088,11 @@ React 实现应以共享设计 token 和可复用业务组件表达上述设计�
 - 保存按钮只调用一次 `PATCH /api/observations/{id}` 并在 pending 时禁用重复提交；失败时保留
   编辑内容和持久错误，成功后关闭对话框、更新详情，并按当前筛选重新加载列表，避免编辑后仍显示
   已不符合筛选条件的记录。编辑不得修改 source、session、照片、记录 ID 或时间戳。
+- 编辑和删除对话框固定打开时的目标 UUID，编辑固定当时的版本；背景列表或 URL 切换选择不会
+  改变操作目标。编辑其他字段时省略未改动的物种字段，以保留历史展示标签。
 - PATCH 使用打开表单时读取的版本。收到 409 显示「记录已更新，请刷新」，保留表单内容并禁用
   再提交，提供「刷新记录」。该操作读取最新详情及版本、关闭旧表单，用户可重新打开编辑。
-- 删除按钮先打开包含目标物种/记录信息的明确二次确认对话框；只有其中的破坏性确认按钮调用
+- 删除按钮先打开包含目标物种、日期、地点和记录 UUID 的明确二次确认对话框；只有其中的破坏性确认按钮调用
   `DELETE /api/observations/{id}`，pending 时防重复。失败时对话框保留并显示可重试错误；成功后
   关闭详情、显示页面内成功信息，并按当前筛选刷新列表。前端不得声称照片或 session 被删除。
 - `>560px` 继续使用列表/详情同页布局；`<=560px` 点击列表项时把同一详情组件显示为全宽固定层，
@@ -1155,7 +1179,7 @@ S4 的离线自检在零环境变量下运行，针对上传和轮询用例同�
 本文把需求落实为当前契约；如果二者发生冲突，先按需求修正本文，禁止靠对话临时改号。
 `STATUS.md` 只记录本表的执行结果，README 只提供使用说明，二者都不能另立开发顺序。
 
-第 4 步已标记 `v2.0`，v2 遗留项收尾已经提交。当前只执行 **v3 C1**，切片交给 Muse 审查、提交和推送。
+第 4 步已标记 `v2.0`，v2 遗留项收尾已经提交。当前只执行 **v3 C2**，切片交给 Muse 审查、提交和推送。
 
 | 切片 | 状态 / 后续次序 | 只做什么 | 完成与停止条件 |
 | --- | --- | --- | --- |
@@ -1183,7 +1207,16 @@ S4 的离线自检在零环境变量下运行，针对上传和轮询用例同�
 | v2 遗留项收尾 | 已完成并提交（`2225360`） | W1 品牌与帮助、W2 视觉验收、W3 写入重试与编辑冲突、W4 名录预演、W5 媒体清理、W6 S4 离线自检、W7 Git 忽略。 | 逐项留存复现和修复证据，全量离线回归通过。 |
 | v3 B1 生产服务形态与 Compose 全栈 | 已提交并推送（`03f5025`） | 同源托管、应用与 PostgreSQL 全栈、空库自动迁移、持久卷、存活及就绪探针。业务行为沿用 v2。 | 双页、离线整理与确认、故障区分、重启保留数据通过；v1 13/13、v2 6/6、API 47/47、前端 28/28 与类型检查、lint、构建全过。`docker build` 和 `docker compose up` 待在有 Docker 的主机上实跑。 |
 | v3 B3 诊断与安全日志 | 已提交并推送（`c54db27`） | §6.17 请求关联 ID、Web/DB/模型/识别四类故障与安全诊断，覆盖 R-22。 | T-22 与 B1 探针和同源专项 40/40，10 个哨兵扫描 8 份输出零命中。v1 13/13、v2 6/6、API 47/47、前端 28/28 与类型检查、lint、构建通过。本机无 Docker，容器和部署网关待验证。 |
-| v3 C1 观测读服务收口 | **本地等价验收通过，待 Muse 审查** | §6.18 类型化条件、Web 列表接线、CLI 复用谓词，保留 B3 行为。 | B3/C1 对比 Web 25/25、CLI 12/12。v1/v2 eval 13/13、6/6，API 47/47、读取 42/42，前端 28/28、类型检查、lint、构建、三档浏览器及 B1/B3 40/40。[本机验收记录](handover/V3_C1_ACCEPTANCE.md) 留存命令、矩阵与环境差异，真实 `docker compose up` 待有 Docker 的主机补做。 |
+| v3 C1 观测读服务收口 | 已提交并推送（`ba07dc1`） | §6.18 类型化条件、Web 列表接线、CLI 复用谓词，保留 B3 行为。 | B3/C1 对比 Web 25/25、CLI 12/12。v1/v2 eval 13/13、6/6，API 47/47、读取 42/42，前端 28/28、类型检查、lint、构建、三档浏览器及 B1/B3 40/40。[本机验收记录](handover/V3_C1_ACCEPTANCE.md) 留存命令、矩阵与环境差异，真实 `docker compose up` 待有 Docker 的主机补做。 |
+| v3 C2 列表强化 | **本地等价验收通过，待 Muse 审查** | §6.18 游标翻页、规范物种与展示标签组合筛选、§8.9 URL 深链与详情返回。覆盖 R-05–R-07。 | T-05 11/11、T-06 17/17、T-07 6/6，135 个原始 UUID 分 7 页各一次且最旧详情可达。v1/v2 eval 13/13、6/6，API 47/47、读取 42/42，前端 28/28、类型检查、lint、构建、三档浏览器 15/15、B1/B3 40/40，C1 对比 Web 25/25、CLI 12/12。 |
+
+C2 本机验收通过 `dpkg -x` 解包 PostgreSQL 16.15，以一次性数据目录和仅监听 loopback 的端口
+运行。API 与浏览器使用本地 Uvicorn、Vite、Playwright Chromium、桩与合成数据。B3 另用隔离
+PostgreSQL 实例在 Uvicorn 验证构建产物的同源托管与探针。真实 provider 调用为 0。本机无 Docker，
+真实 `docker build`、`docker compose up` 与目标网关待在部署环境验证，360px 为模拟触控。
+
+C2 保留 C1 对旧日期文本的比较口径，实测部分非 ISO 文本仍会落入日期范围。Q-06 的历史身份复核
+状态尚无独立字段，C2 按记录已保存的名录关联筛选。
 
 ---
 

@@ -132,13 +132,16 @@ export function EditObservationDialog({
       place: nullable(values.place),
       obs_date: nullable(values.obsDate),
       time_of_day: nullable(values.timeOfDay),
-      species_label: nullable(values.speciesLabel),
-      species_id: values.speciesId,
       count: values.count === '' ? null : Number(values.count),
       behavior: nullable(values.behavior),
       raw_note: values.rawNote,
       confidence: values.confidence === '' ? null : Number(values.confidence),
       flags,
+    }
+    // Sending an unchanged species ID would replace historical display text.
+    if (values.speciesLabel !== (detail.species_label ?? '') || values.speciesId !== detail.species_id) {
+      patch.species_label = nullable(values.speciesLabel)
+      patch.species_id = values.speciesId
     }
     try {
       await onSave(patch)

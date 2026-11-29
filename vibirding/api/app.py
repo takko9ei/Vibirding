@@ -53,7 +53,7 @@ from ..services.media import (
     MediaValidationError,
     UnsupportedMediaTypeError,
 )
-from ..services.observation_query import ObservationListQuery, ObservationQueryError
+from ..services.observation_query import ObservationCursorError, ObservationListQuery, ObservationQueryError
 from ..services.observations import (
     ObservationDeleteService,
     ObservationEditService,
@@ -245,6 +245,8 @@ def create_app(
         species: str | None = None,
         date_from: date | None = None,
         date_to: date | None = None,
+        species_id: UUID | None = None,
+        cursor: str | None = None,
     ) -> ObservationListResponse:
         try:
             query = ObservationListQuery.for_web(
@@ -253,8 +255,12 @@ def create_app(
                 species=species,
                 date_from=date_from,
                 date_to=date_to,
+                species_id=species_id,
+                cursor=cursor,
             )
             return observation_reader.list_observations(query)
+        except ObservationCursorError:
+            raise RequestProblem(400, "分页游标无效，请从第一页重新查询。") from None
         except ObservationQueryError:
             raise RequestProblem(400, "查询条件无效，请检查日期范围后重试。") from None
 

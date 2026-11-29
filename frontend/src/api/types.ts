@@ -107,14 +107,18 @@ export interface ObservationDetail extends ObservationSummary {
 
 export interface ObservationListResponse {
   items: ObservationSummary[]
+  next_cursor: string | null
+  has_more: boolean
 }
 
 export interface ObservationListQuery {
   limit?: number
   place?: string
   species?: string
+  species_id?: UUID
   date_from?: ISODate
   date_to?: ISODate
+  cursor?: string
 }
 
 export interface ObservationUpdateRequest {

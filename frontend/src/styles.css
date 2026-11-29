@@ -553,6 +553,39 @@ input::placeholder {
   font-size: 1rem;
 }
 
+.filters__species {
+  min-width: 0;
+}
+
+.filters__species > button {
+  width: 100%;
+  margin-top: var(--space-2);
+}
+
+.filters__identity,
+.filters__lookup {
+  grid-column: 1 / -1;
+}
+
+.filters__identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.filters .species-options {
+  position: static;
+}
+
+.records-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
 .list-placeholder {
   display: flex;
   min-height: 330px;
@@ -578,6 +611,13 @@ input::placeholder {
   display: flex;
   align-items: end;
   gap: var(--space-2);
+}
+
+@media (min-width: 851px) {
+  .filters__actions {
+    align-items: start;
+    padding-top: 1.6rem;
+  }
 }
 
 .filters__actions .button {

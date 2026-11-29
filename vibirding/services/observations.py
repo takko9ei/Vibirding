@@ -21,7 +21,7 @@ from ..schemas import (
     ObservationSummary,
     ObservationUpdateRequest,
 )
-from .observation_query import ObservationListQuery
+from .observation_query import ObservationCursor, ObservationListQuery
 
 
 class ObservationNotFoundError(LookupError):
@@ -48,7 +48,15 @@ class ObservationReadService:
     ) -> ObservationListResponse:
         with self._session_factory() as session:
             rows = ObservationRepository(session).list_recent(
-                query.filters, limit=query.page.limit,
+                query.filters,
+                limit=query.page.limit + 1,
+                before_sequence_no=query.cursor.sequence_no if query.cursor else None,
+            )
+            has_more = len(rows) > query.page.limit
+            rows = rows[:query.page.limit]
+            next_cursor = (
+                ObservationCursor(rows[-1].sequence_no, query.filters.digest()).encode()
+                if has_more else None
             )
             photos = PhotoRepository(session).list_for_observations(
                 [row.id for row in rows]
@@ -58,7 +66,7 @@ class ObservationReadService:
                 self._to_summary(row, photos_by_observation.get(row.id, []))
                 for row in rows
             ]
-        return ObservationListResponse(items=items)
+        return ObservationListResponse(items=items, next_cursor=next_cursor, has_more=has_more)
 
     def get_observation(self, observation_id: UUID) -> ObservationDetail:
         with self._session_factory() as session:
