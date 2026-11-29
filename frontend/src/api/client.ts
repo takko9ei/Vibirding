@@ -1,6 +1,8 @@
 import { createUuid, isRequestId, requestIdHeader } from './requestId.ts'
 import type {
   BatchWriteResult,
+  LifeListResponse,
+  LifeListSpeciesResponse,
   MediaUploadResponse,
   ObservationCreateRequest,
   ObservationDetail,
@@ -113,6 +115,14 @@ export const apiClient = {
 
   getObservation(observationId: UUID): Promise<ObservationDetail> {
     return request(observationPath(observationId))
+  },
+
+  getLifeList(signal: AbortSignal): Promise<LifeListResponse> {
+    return request('/api/life-list', { signal })
+  },
+
+  getLifeListSpecies(speciesId: UUID, signal: AbortSignal): Promise<LifeListSpeciesResponse> {
+    return request(`/api/life-list/${encodeURIComponent(speciesId)}`, { signal })
   },
 
   updateObservation(

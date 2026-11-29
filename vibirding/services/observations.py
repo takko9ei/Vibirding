@@ -171,7 +171,7 @@ class ObservationEditService:
                 if row.version != request.version:
                     raise ObservationVersionConflictError("记录已更新，请刷新")
 
-                self._resolve_species_changes(session, changes)
+                self._resolve_species_changes(session, row, changes)
                 if "obs_date" in changes and changes["obs_date"] is not None:
                     changes["obs_date"] = changes["obs_date"].isoformat()
                 if "species_label" in changes:
@@ -182,15 +182,18 @@ class ObservationEditService:
                 return _detail_for_row(session, row)
 
     @staticmethod
-    def _resolve_species_changes(session, changes: dict) -> None:
+    def _resolve_species_changes(session, row: ObservationRow, changes: dict) -> None:
         label_sent = "species_label" in changes
         species_id_sent = "species_id" in changes
 
         if label_sent and not species_id_sent:
             changes["species_id"] = None
 
-        species_id = changes.get("species_id")
-        if not species_id_sent or species_id is None:
+        if "species_id" not in changes:
+            return
+        species_id = changes["species_id"]
+        if species_id is None:
+            changes.update(identity_status="unmapped", unresolved_species_id=None)
             return
 
         species_row = SpeciesRepository(session).get_by_id(species_id)
@@ -199,6 +202,8 @@ class ObservationEditService:
                 f"species not found: {species_id}"
             )
         changes["species_label"] = species_row.canonical_chinese_name
+        if species_id != row.species_id:
+            changes.update(identity_status="pending_review", unresolved_species_id=None)
 
 
 class ObservationDeleteService:

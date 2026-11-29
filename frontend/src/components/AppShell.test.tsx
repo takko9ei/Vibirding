@@ -13,7 +13,8 @@ it('shows the bird brand and opens project help without adding a route', async (
   try {
     const brand = screen.getByRole('link', { name: 'Vibirding 首页' })
     expect(brand.querySelector('svg path')).not.toBeNull()
-    expect(within(screen.getByRole('navigation', { name: '主导航' })).getAllByRole('link')).toHaveLength(2)
+    expect(within(screen.getByRole('navigation', { name: '主导航' })).getAllByRole('link')
+      .map((link) => link.getAttribute('href'))).toEqual(['/', '/observations', '/life-list'])
 
     const help = screen.getByRole('button', { name: '帮助' })
     await user.click(help)

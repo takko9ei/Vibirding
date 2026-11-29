@@ -11,7 +11,7 @@ from hashlib import sha256
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from ..db.models import PhotoRow, SpeciesRow
+from ..db.models import PhotoRow
 from ..db.repository import (
     ObservationRepository,
     PhotoRepository,
@@ -179,7 +179,7 @@ class BatchWriteService:
         observation_id = self._id_factory()
         with session.begin_nested():
             photo_rows = self._validate_draft(
-                session, draft, batch.media_ids, photos_by_id
+                draft, batch.media_ids, photos_by_id
             )
             ObservationRepository(session).append_draft(
                 draft,
@@ -195,7 +195,6 @@ class BatchWriteService:
 
     @staticmethod
     def _validate_draft(
-        session: Session,
         draft: DraftObservation,
         media_ids: list[uuid.UUID],
         photos_by_id: dict[uuid.UUID, PhotoRow],
@@ -209,10 +208,6 @@ class BatchWriteService:
         rows = [photos_by_id[photo_id] for photo_id in draft.photo_ids]
         if any(row.observation_id is not None for row in rows):
             raise _BatchItemError("照片已被本批次中更早成功的草稿认领。")
-        if draft.species_id is not None and session.get(
-            SpeciesRow, draft.species_id
-        ) is None:
-            raise _BatchItemError("草稿引用的 species_id 不存在。")
         return rows
 
     @staticmethod

@@ -161,14 +161,14 @@ with temporary_schema("batch") as session_factory:
         check("同一草稿的多张照片关联同一 observation", all(row.observation_id == first_observation_id for row in photo_rows))
         check("本批照片全部关联 session", all(row.session_id == completed.session_id for row in photo_rows))
 
-    # Partial success: unknown species and a photo already claimed earlier in this batch.
+    # Partial success: duplicate photo IDs and a photo already claimed in this batch.
     partial = service.confirm(
         ConfirmedBatch(
             raw_text="部分成功批次",
             media_ids=[uid(3), uid(4)],
             observations=[
                 draft("draft-3", species.id, [uid(3)]),
-                draft("draft-4", uuid4(), [uid(4)]),
+                draft("draft-4", species.id, [uid(4), uid(4)]),
                 draft("draft-5", species.id, [uid(3)]),
                 draft("draft-6", species.id),
             ],
@@ -177,7 +177,7 @@ with temporary_schema("batch") as session_factory:
     )
     check("部分成功 created/failed 同时返回", len(partial.created) == 2 and len(partial.failed) == 2)
     check("成功与失败保持草稿顺序", [item.client_draft_id for item in partial.created] == ["draft-3", "draft-6"] and [item.client_draft_id for item in partial.failed] == ["draft-4", "draft-5"])
-    check("逐条失败原因精确返回", "species_id" in partial.failed[0].reason and "认领" in partial.failed[1].reason)
+    check("逐条失败原因精确返回", "重复照片" in partial.failed[0].reason and "认领" in partial.failed[1].reason)
     with session_factory() as session:
         session_row = session.get(SessionRow, partial.session_id)
         photo3 = session.get(PhotoRow, uid(3))
@@ -192,7 +192,7 @@ with temporary_schema("batch") as session_factory:
         ConfirmedBatch(
             raw_text="全部失败批次",
             media_ids=[uid(5)],
-            observations=[draft("draft-7", uuid4(), [uid(5)])],
+            observations=[draft("draft-7", species.id, [uid(5), uid(5)])],
             confirmed=True,
         )
     )

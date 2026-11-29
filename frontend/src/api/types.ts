@@ -145,3 +145,36 @@ export interface SpeciesSearchItem {
 export interface SpeciesSearchResponse {
   items: SpeciesSearchItem[]
 }
+export interface LifeListObservation {
+  observation_id: UUID
+  species_id: UUID | null
+  species_label: string | null
+  place: string | null
+  obs_date: string | null
+  timestamp: string
+  identity_status: 'confirmed' | 'pending_review' | 'unmapped'
+  unresolved_species_id: UUID | null
+  date_issue: 'missing' | 'invalid' | null
+}
+
+export interface LifeListSpecies {
+  species_id: UUID
+  canonical_chinese_name: string
+  scientific_name: string | null
+  observation_count: number
+  first_seen: LifeListObservation | null
+  last_seen: LifeListObservation | null
+}
+
+export interface LifeListResponse {
+  species_count: number
+  items: LifeListSpecies[]
+  pending_review: LifeListObservation[]
+  unmapped: LifeListObservation[]
+  unknown_dates: LifeListObservation[]
+}
+
+export interface LifeListSpeciesResponse {
+  species: LifeListSpecies
+  observations: LifeListObservation[]
+}

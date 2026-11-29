@@ -30,6 +30,8 @@ from ..schemas import (
     BirdIdResult,
     ConfirmedBatch,
     DraftObservation,
+    LifeListResponse,
+    LifeListSpeciesResponse,
     MediaUploadResponse,
     ObservationCreateRequest,
     ObservationDetail,
@@ -47,6 +49,7 @@ from ..services.batch import (
     BatchTokenConflictError,
     BatchWriteService,
 )
+from ..services.life_list import LifeListService, LifeListSpeciesNotFoundError
 from ..services.matching import DryRunMatchingService
 from ..services.media import (
     MediaPaths,
@@ -124,6 +127,7 @@ def create_app(
     observation_reader = ObservationReadService(resolved_session_factory)
     observation_editor = ObservationEditService(resolved_session_factory)
     observation_deleter = ObservationDeleteService(resolved_session_factory)
+    life_list = LifeListService(resolved_session_factory)
     taxonomy = TaxonomyService(resolved_session_factory)
     app = FastAPI(
         title="Vibirding API",
@@ -320,6 +324,21 @@ def create_app(
         except ObservationNotFoundError:
             raise RequestProblem(404, "找不到这条记录，请刷新列表后重试。") from None
         return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.get("/api/life-list", response_model=LifeListResponse)
+    def list_life_list() -> LifeListResponse:
+        return life_list.list_species()
+
+    @app.get(
+        "/api/life-list/{species_id}",
+        response_model=LifeListSpeciesResponse,
+        responses={status.HTTP_404_NOT_FOUND: {"description": "No confirmed observations for this species"}},
+    )
+    def get_life_list_species(species_id: UUID) -> LifeListSpeciesResponse:
+        try:
+            return life_list.get_species(species_id)
+        except LifeListSpeciesNotFoundError:
+            raise RequestProblem(404, "该物种没有已确认观测，返回生涯清单查看其他物种。") from None
 
     @app.get(
         "/api/species",

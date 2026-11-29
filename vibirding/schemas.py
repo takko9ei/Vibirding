@@ -427,6 +427,42 @@ class ObservationSummary(BaseModel):
     thumbnail_url: str | None = None
 
 
+class LifeListObservation(BaseModel):
+    """Observation reference with independent identity and date classifications."""
+
+    observation_id: UUID
+    species_id: UUID | None
+    species_label: str | None
+    place: str | None
+    obs_date: str | None
+    timestamp: datetime
+    identity_status: Literal["confirmed", "pending_review", "unmapped"]
+    unresolved_species_id: UUID | None
+    date_issue: Literal["missing", "invalid"] | None
+
+
+class LifeListSpecies(BaseModel):
+    species_id: UUID
+    canonical_chinese_name: str
+    scientific_name: str | None
+    observation_count: int
+    first_seen: LifeListObservation | None
+    last_seen: LifeListObservation | None
+
+
+class LifeListResponse(BaseModel):
+    species_count: int
+    items: list[LifeListSpecies]
+    pending_review: list[LifeListObservation]
+    unmapped: list[LifeListObservation]
+    unknown_dates: list[LifeListObservation]
+
+
+class LifeListSpeciesResponse(BaseModel):
+    species: LifeListSpecies
+    observations: list[LifeListObservation]
+
+
 class ObservationPhoto(BaseModel):
     """Safe public metadata for one photo linked to an observation."""
 

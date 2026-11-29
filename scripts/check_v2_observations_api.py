@@ -193,7 +193,6 @@ with TemporaryDirectory(prefix="vibirding-observations-api-") as temp_dir:
                     all(row.session_id == session_row.id for row in photos),
                 )
 
-            unknown_species_id = uuid4()
             partial = client.post(
                 "/api/observations",
                 json={
@@ -203,8 +202,8 @@ with TemporaryDirectory(prefix="vibirding-observations-api-") as temp_dir:
                         draft("draft-3", species.id, [media_ids[2]]),
                         draft(
                             "draft-4",
-                            unknown_species_id,
-                            [media_ids[3]],
+                            species.id,
+                            [media_ids[3], media_ids[3]],
                         ),
                     ],
                     "confirmed": True,
@@ -220,7 +219,7 @@ with TemporaryDirectory(prefix="vibirding-observations-api-") as temp_dir:
             check(
                 "失败精确对应原草稿",
                 partial_payload["failed"][0]["client_draft_id"] == "draft-4"
-                and "species_id" in partial_payload["failed"][0]["reason"],
+                and "重复照片" in partial_payload["failed"][0]["reason"],
             )
             with session_factory() as session:
                 partial_session = session.get(
@@ -243,8 +242,8 @@ with TemporaryDirectory(prefix="vibirding-observations-api-") as temp_dir:
                     "observations": [
                         draft(
                             "draft-5",
-                            uuid4(),
-                            [media_ids[4]],
+                            species.id,
+                            [media_ids[4], media_ids[4]],
                         )
                     ],
                     "confirmed": True,
@@ -255,7 +254,8 @@ with TemporaryDirectory(prefix="vibirding-observations-api-") as temp_dir:
             check(
                 "全部失败仍同时返回两个列表",
                 all_failed_payload["created"] == []
-                and len(all_failed_payload["failed"]) == 1,
+                and len(all_failed_payload["failed"]) == 1
+                and "重复照片" in all_failed_payload["failed"][0]["reason"],
             )
             with session_factory() as session:
                 check(
