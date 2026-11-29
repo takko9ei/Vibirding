@@ -1,0 +1,454 @@
+#!/usr/bin/env python
+"""3.12 browser acceptance against Vite, Uvicorn and an isolated PostgreSQL schema."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from contextlib import contextmanager
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import httpx
+import uvicorn
+from PIL import Image
+from playwright.sync_api import expect, sync_playwright
+from sqlalchemy import func, select, text
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from scripts.db_test_support import temporary_schema  # noqa: E402
+from vibirding.api.app import create_app  # noqa: E402
+from vibirding.db.models import ObservationRow, PhotoRow, SessionRow, SpeciesRow  # noqa: E402
+from vibirding.db.session import build_engine  # noqa: E402
+from vibirding.llm.mock import MockClient  # noqa: E402
+from vibirding.schemas import (  # noqa: E402
+    BirdIdCandidate, BirdIdResult, ModelResponse, SpeciesCatalogEntry, ToolCall,
+)
+from vibirding.services.assembly import ParseAssemblyService  # noqa: E402
+from vibirding.services.matching import DryRunMatchingService  # noqa: E402
+from vibirding.services.parse import PhotoPreprocessService, TextSplitService  # noqa: E402
+from vibirding.services.preview import ParsePreviewService  # noqa: E402
+from vibirding.services.taxonomy import TaxonomyService  # noqa: E402
+
+SCHEMA_PREFIX = "frontend_acceptance"
+GREY = ("灰喜鹊", "Cyanopica cyanus", "azwmag1")
+CORMORANT = ("普通鸬鹚", "Phalacrocorax carbo", "grecor")
+SWALLOW = ("家燕", "Hirundo rustica", "barswa")
+
+
+def jpeg(color: str) -> bytes:
+    with BytesIO() as output:
+        Image.new("RGB", (24, 16), color).save(output, "JPEG")
+        return output.getvalue()
+
+
+class FixedBirdIdentifier:
+    def __init__(self, fixtures):
+        self.fixtures = fixtures
+
+    def identify(self, path: str) -> BirdIdResult:
+        name, scientific_name, key = self.fixtures[Path(path).read_bytes()]
+        return BirdIdResult(status="identified", targets=[[
+            BirdIdCandidate(
+                species_label=name, scientific_name=scientific_name,
+                confidence=98, provider_candidate_id=key,
+            ),
+        ]])
+
+
+def split(place, *species):
+    return ModelResponse(
+        tool_calls=[ToolCall(
+            id="offline-split", name="return_text_split", input={
+                "shared_context": {"place": place, "obs_date": "2026-09-07", "time_of_day": "上午"},
+                "observations": [
+                    {"species_label": name, "count": 3, "raw_note": f"看见{name}"}
+                    for name, _, _ in species
+                ],
+            },
+        )],
+        stop_reason="tool_use",
+    )
+
+
+def counts(factory):
+    with factory() as session:
+        return tuple(session.scalar(select(func.count()).select_from(model))
+                     for model in (ObservationRow, SessionRow, PhotoRow))
+
+
+def acceptance_schemas():
+    engine = build_engine()
+    try:
+        with engine.connect() as connection:
+            return set(connection.scalars(text(
+                "SELECT schema_name FROM information_schema.schemata "
+                "WHERE starts_with(schema_name, 'frontend_acceptance_')"
+            )))
+    finally:
+        engine.dispose()
+
+
+@contextmanager
+def serve(app, logs):
+    vite = None
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(2048)
+        api_port = listener.getsockname()[1]
+        server = uvicorn.Server(uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=2))
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        thread.start()
+        try:
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+            base = f"http://127.0.0.1:{port}"
+            with logs.open("w+") as output:
+                vite = subprocess.Popen(
+                    ["node", "node_modules/vite/bin/vite.js", "--port", str(port), "--strictPort"],
+                    cwd=ROOT / "frontend",
+                    env={**os.environ, "VITE_API_TARGET": f"http://127.0.0.1:{api_port}"},
+                    stdout=output, stderr=subprocess.STDOUT,
+                )
+                with httpx.Client(trust_env=False, timeout=0.5) as client:
+                    deadline = time.monotonic() + 15
+                    while time.monotonic() < deadline and vite.poll() is None and thread.is_alive():
+                        try:
+                            if client.get(f"{base}/api/observations?limit=1").status_code == 200:
+                                break
+                        except httpx.TransportError:
+                            pass
+                        time.sleep(0.05)
+                    else:
+                        output.seek(0)
+                        raise RuntimeError(f"Vite/Uvicorn startup failed\n{output.read()}")
+                yield base
+        finally:
+            if vite is not None and vite.poll() is None:
+                vite.terminate()
+                try:
+                    vite.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    vite.kill()
+                    vite.wait()
+            server.should_exit = True
+            thread.join(timeout=10)
+            assert not thread.is_alive(), "Uvicorn did not stop"
+            assert vite is None or vite.poll() is not None, "Vite did not stop"
+
+
+def layout(page, stage, *controls):
+    width, scroll_width = page.evaluate(
+        "() => [innerWidth, Math.max(document.body.scrollWidth, document.documentElement.scrollWidth)]"
+    )
+    assert scroll_width <= width, f"{stage}: {scroll_width}px scroll width at {width}px"
+    for control in controls:
+        expect(control).to_be_visible()
+        control.scroll_into_view_if_needed()
+        box = control.bounding_box()
+        assert box and box["x"] >= 0 and box["x"] + box["width"] <= width, (stage, box)
+        control.click(trial=True)
+
+
+def focus(control):
+    expect(control).to_be_focused()
+    assert control.evaluate("""el => {
+        const style = getComputedStyle(el);
+        return el.matches(':focus-visible') &&
+            (style.outlineStyle !== 'none' || style.boxShadow !== 'none');
+    }"""), "Missing visible keyboard focus"
+
+
+def button(scope, name):
+    return scope.get_by_role("button", name=name, exact=True)
+
+
+def capture(page, base, factory, stale_species_id, photos, requests):
+    page.goto(base)
+    note = page.get_by_label("观察笔记")
+    upload = page.get_by_label("选择照片")
+    insert = page.get_by_role("button", name="插入照片", exact=False)
+    organise = page.get_by_role("button", name="整理观察笔记", exact=False)
+
+    for _ in range(8):
+        page.keyboard.press("Tab")
+        if note.evaluate("el => el === document.activeElement"):
+            break
+        if page.locator(":focus").evaluate("el => el.matches('.top-nav__link')"):
+            focus(page.locator(":focus"))
+    focus(note)
+    page.keyboard.press("Tab")
+    focus(insert)
+    page.keyboard.press("Shift+Tab")
+    focus(note)
+    layout(page, "记一笔/初始", note, insert)
+
+    def preview(number):
+        organise.click()
+        confirm = button(page, f"确认写入 {number} 条")
+        expect(confirm).to_be_enabled()
+        return confirm
+
+    def write(confirm, expected_counts, title="全部写入完成"):
+        confirm.click()
+        expect(page.get_by_role("heading", name=title)).to_be_visible()
+        assert counts(factory) == expected_counts
+
+    def reset():
+        button(page, "记录下一次观察").click()
+        expect(note).to_have_value("")
+
+    note.fill("在文本公园看见灰喜鹊")
+    confirm = preview(1)
+    assert counts(factory) == (0, 0, 0)
+    write(confirm, (1, 1, 0))
+    reset()
+
+    upload.set_input_files({"name": "photo-only.jpg", "mimeType": "image/jpeg", "buffer": photos[0]})
+    expect(page.get_by_text("已上传", exact=True)).to_be_visible()
+    confirm = preview(1)
+    assert counts(factory) == (1, 1, 1)
+    write(confirm, (2, 2, 1))
+    reset()
+
+    failed_upload = f"{base}/api/media"
+    page.route(failed_upload, lambda route: route.fulfill(status=503, json={"detail": "验收：首次上传失败"}), times=1)
+    upload.set_input_files({"name": "reassigned.jpg", "mimeType": "image/jpeg", "buffer": photos[1]})
+    expect(page.get_by_text("失败：验收：首次上传失败")).to_be_visible()
+    note.fill("在混合公园看见灰喜鹊")
+    confirm = preview(1)
+    assert counts(factory) == (2, 2, 1)
+    button(page, "重试").click()
+    expect(page.get_by_text("已上传", exact=True)).to_be_visible()
+    expect(confirm).to_be_disabled()
+    assert counts(factory) == (2, 2, 2)
+    confirm = preview(2)
+    cormorant = page.locator(".draft-card").filter(has=page.get_by_role("heading", name=CORMORANT[0]))
+    cormorant.get_by_label("地点").fill("改派公园")
+    cormorant.get_by_label("数量").fill("5")
+    expect(page.get_by_label("照片归属")).to_have_value("draft-1")
+    page.get_by_label("照片归属").select_option("draft-2")
+    expect(cormorant.get_by_text("关联照片 · 1", exact=True)).to_be_visible()
+    layout(page, "记一笔/混合预览", page.get_by_label("照片归属"), cormorant.get_by_label("地点"), confirm)
+    assert counts(factory) == (2, 2, 2)
+    assert sum(method == "POST" and path == "/api/observations" for method, path in requests) == 2
+    write(confirm, (4, 3, 2))
+    reset()
+
+    note.fill("在部分成功公园看见灰喜鹊和家燕")
+    confirm = preview(2)
+    assert counts(factory) == (4, 3, 2)
+    # Reproduce a catalog entry disappearing between preview and confirmation.
+    with factory.begin() as session:
+        session.delete(session.get(SpeciesRow, stale_species_id))
+    write(confirm, (5, 4, 2), title="部分记录已写入")
+    expect(page.get_by_text("草稿引用的 species_id 不存在。")).to_be_visible()
+    layout(page, "记一笔/部分成功", button(page, "记录下一次观察"))
+    reset()
+
+    request_index = len(requests)
+    note.fill("最近 2 条记录")
+    button(page, "查询最近记录").click()
+    expect(page.get_by_role("heading", name="最近记录")).to_be_visible()
+    expect(page.locator(".recent-query li")).to_have_count(2)
+    expect(page.locator(".recent-query li").first).to_contain_text("部分成功公园")
+    expect(page.locator(".recent-query li").last).to_contain_text("改派公园")
+    expect(page.get_by_role("button", name="确认写入", exact=False)).to_have_count(0)
+    assert requests[request_index:] == [("GET", "/api/observations?limit=2")]
+    assert counts(factory) == (5, 4, 2)
+
+
+def manage(page, base, factory, photos, requests, mobile):
+    page.get_by_role("link", name="观察记录", exact=True).click()
+    expect(page).to_have_url(f"{base}/observations")
+    place_filter = page.get_by_role("form", name="筛选观察记录").get_by_label("地点")
+    filter_button = button(page, "筛选")
+    place_filter.fill("改派公园")
+    layout(page, "观察记录/筛选", place_filter, filter_button)
+    if mobile:
+        filter_button.tap()
+    else:
+        filter_button.click()
+    row = page.get_by_role("button", name="普通鸬鹚", exact=False)
+    expect(page.locator(".observation-row")).to_have_count(1)
+    expect(row).to_be_enabled()
+    layout(page, "观察记录/列表", row)
+
+    if mobile:
+        row.press("Enter")
+        close = button(page, "关闭记录详情")
+        focus(close)
+        expect(button(page, "删除记录")).to_be_visible()
+        page.keyboard.press("Shift+Tab")
+        focus(button(page, "删除记录"))
+        page.keyboard.press("Tab")
+        focus(close)
+        page.keyboard.press("Escape")
+        expect(close).to_have_count(0)
+        focus(row)
+        row.tap()
+        close.tap()
+        expect(close).to_have_count(0)
+        row.tap()
+
+    detail = page.get_by_role("dialog" if mobile else "complementary", name="记录详情")
+    expect(detail.get_by_role("heading", name=CORMORANT[0])).to_be_visible()
+    expect(detail.get_by_text("在混合公园看见灰喜鹊", exact=True)).to_be_visible()
+    expect(detail.get_by_text("5 只", exact=True)).to_be_visible()
+    expect(detail.get_by_text("批次状态：completed")).to_be_visible()
+    image_link = detail.get_by_role("link", name="查看原图：reassigned.jpg")
+    edit, delete = button(detail, "编辑记录"), button(detail, "删除记录")
+    layout(page, "观察记录/详情", image_link, edit, delete)
+    image_url = image_link.get_attribute("href")
+    assert page.request.get(f"{base}{image_url}").body() == photos[1]
+    with page.expect_popup() as original:
+        image_link.click()
+    original.value.wait_for_load_state()
+    expect(original.value).to_have_url(f"{base}{image_url}")
+    original.value.close()
+
+    edit.press("Enter")
+    edit_dialog = page.get_by_role("dialog", name="编辑观察记录")
+    focus(edit_dialog.get_by_label("地点"))
+    close_edit = button(edit_dialog, "关闭编辑")
+    save = button(edit_dialog, "保存修改")
+    close_edit.press("Shift+Tab")
+    focus(save)
+    page.keyboard.press("Tab")
+    focus(close_edit)
+    page.keyboard.press("Escape")
+    expect(edit_dialog).to_have_count(0)
+    focus(edit)
+
+    if mobile:
+        edit.tap()
+    else:
+        edit.click()
+    edit_dialog.get_by_label("物种").fill("山喜鹊")
+    edit_dialog.get_by_role("option", name="灰喜鹊", exact=False).click()
+    layout(page, "观察记录/编辑", close_edit, save)
+    save.click()
+    expect(edit_dialog).to_have_count(0)
+    expect(detail.get_by_role("heading", name=GREY[0])).to_be_visible()
+
+    delete.press("Enter")
+    confirm = page.get_by_role("alertdialog")
+    cancel = button(confirm, "取消")
+    destroy = button(confirm, "确认删除这条记录")
+    focus(cancel)
+    page.keyboard.press("Shift+Tab")
+    focus(destroy)
+    page.keyboard.press("Tab")
+    focus(cancel)
+    layout(page, "观察记录/删除确认", cancel, destroy)
+    expect(confirm.get_by_text("将删除“灰喜鹊”", exact=False)).to_be_visible()
+    assert counts(factory) == (5, 4, 2)
+    assert all(method != "DELETE" for method, _ in requests)
+    page.keyboard.press("Escape")
+    expect(confirm).to_have_count(0)
+    focus(delete)
+
+    if mobile:
+        delete.tap()
+    else:
+        delete.click()
+    destroy.click()
+    expect(page.get_by_text("记录已删除", exact=False)).to_be_visible()
+    expect(page.get_by_text("没有符合筛选条件的记录")).to_be_visible()
+    expect(page.get_by_role("heading", name="观察记录", exact=True)).to_be_focused()
+    assert counts(factory) == (4, 4, 2)
+    assert sum(method == "DELETE" for method, _ in requests) == 1
+    assert sum(method == "PATCH" for method, _ in requests) == 1
+    assert page.request.get(f"{base}{image_url}").body() == photos[1]
+    with factory() as session:
+        media = session.scalar(select(PhotoRow).where(PhotoRow.original_filename == "reassigned.jpg"))
+        assert media.observation_id is None and media.session_id
+        batch = session.get(SessionRow, media.session_id)
+        assert batch.raw_text == "在混合公园看见灰喜鹊" and batch.status == "completed"
+        remaining = session.scalar(select(ObservationRow).where(
+            ObservationRow.session_id == media.session_id,
+        ))
+        assert remaining.species == GREY[0] and remaining.place == "混合公园"
+
+
+def run_width(browser, width, global_schemas):
+    with TemporaryDirectory(prefix="vibirding-frontend-") as scratch:
+        root = Path(scratch)
+        media_dir = root / "media"
+        with temporary_schema(SCHEMA_PREFIX) as factory:
+            taxonomy = TaxonomyService(factory)
+            _, _, stale = taxonomy.import_entries([
+                SpeciesCatalogEntry(
+                    taxonomy_source="ebird", taxonomy_key=key, canonical_chinese_name=name,
+                    scientific_name=scientific, aliases=["山喜鹊"] if name == GREY[0] else [],
+                )
+                for name, scientific, key in (GREY, CORMORANT, SWALLOW)
+            ])
+            photos = (jpeg("green"), jpeg("blue"))
+            model = MockClient([
+                split("文本公园", GREY), split("混合公园", GREY),
+                split("混合公园", GREY, CORMORANT),
+                split("部分成功公园", GREY, SWALLOW),
+            ])
+            recognizer = FixedBirdIdentifier({photos[0]: CORMORANT, photos[1]: GREY})
+            parse_service = ParsePreviewService(
+                session_factory=factory, text_splitter=TextSplitService(model),
+                photo_preprocessor=PhotoPreprocessService(recognizer),
+                assembly=ParseAssemblyService(DryRunMatchingService(taxonomy)),
+            )
+            app = create_app(session_factory=factory, media_dir=media_dir, parse_service=parse_service)
+            with serve(app, root / "vite.log") as base:
+                mobile = width == 360
+                context = browser.new_context(viewport={"width": width, "height": 900}, has_touch=mobile)
+                requests = []
+                errors = []
+                try:
+                    context.route("**/*", lambda route: (
+                        route.continue_() if route.request.url.startswith(f"{base}/") else route.abort()
+                    ))
+                    page = context.new_page()
+                    page.on("pageerror", lambda error: errors.append(str(error)))
+
+                    def remember(request):
+                        if request.url.startswith(f"{base}/api/"):
+                            requests.append((request.method, request.url.removeprefix(base)))
+
+                    page.on("request", remember)
+                    capture(page, base, factory, stale.id, photos, requests)
+                    print(f"[PASS] {width}px 记一笔：键盘焦点、布局、输入与只读查询、确认前后及部分成功")
+                    manage(page, base, factory, photos, requests, mobile)
+                    assert not errors, errors
+                    print(f"[PASS] {width}px 观察记录：筛选、原图、编辑、删除、弹层焦点及布局"
+                          + ("、触控详情" if mobile else ""))
+                finally:
+                    context.close()
+    assert not root.exists(), "Temporary media/work directory remains"
+    assert acceptance_schemas() == global_schemas, "Temporary PostgreSQL schema remains"
+    print(f"[PASS] {width}px 清理：Chromium context、Vite、Uvicorn、媒体目录和 schema")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--chromium", help="Path to a local Chromium binary")
+    args = parser.parse_args()
+    schemas = acceptance_schemas()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=args.chromium)
+        try:
+            for width in (1024, 736, 360):
+                run_width(browser, width, schemas)
+        finally:
+            browser.close()
+
+
+if __name__ == "__main__":
+    main()

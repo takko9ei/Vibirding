@@ -180,6 +180,11 @@ h3 {
   border-left: var(--border-light);
 }
 
+.top-nav__link:focus-visible {
+  outline: 3px solid var(--color-ink);
+  outline-offset: -4px;
+}
+
 .top-nav__link--active {
   background: var(--color-yellow);
 }
@@ -685,6 +690,7 @@ input::placeholder {
 
 .detail-panel {
   align-self: start;
+  overflow-wrap: anywhere;
 }
 
 .detail-panel__close {
@@ -740,6 +746,11 @@ input::placeholder {
   border-radius: 9px;
   background: var(--color-surface);
   object-fit: cover;
+}
+
+.detail-photo-grid a {
+  display: block;
+  border-radius: 9px;
 }
 
 .detail-photo-grid figcaption {
@@ -829,20 +840,14 @@ input::placeholder {
   gap: var(--space-2);
 }
 
-.dialog-backdrop {
-  position: fixed;
-  z-index: 20;
-  inset: 0;
-  display: grid;
-  overflow-y: auto;
-  place-items: center;
-  padding: var(--space-4);
+dialog::backdrop {
   background: rgb(32 32 30 / 62%);
 }
 
 .dialog {
-  width: min(100%, 720px);
-  max-height: calc(100vh - 3rem);
+  width: min(calc(100% - 2rem), 720px);
+  max-width: none;
+  max-height: calc(100dvh - 3rem);
   overflow-y: auto;
   padding: clamp(1.25rem, 3vw, 2rem);
   border: var(--border-strong);
@@ -851,9 +856,9 @@ input::placeholder {
   box-shadow: 10px 10px 0 var(--color-ink);
 }
 
-.dialog--confirm {
+.dialog--confirm[open] {
   display: grid;
-  width: min(100%, 520px);
+  width: min(calc(100% - 2rem), 520px);
   gap: var(--space-3);
   background: #ffe0dd;
 }
@@ -1306,6 +1311,26 @@ input::placeholder {
   border-top: 1px solid var(--color-muted);
 }
 
+.recent-query {
+  overflow-wrap: anywhere;
+}
+
+.recent-query ul {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.recent-query li {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border: var(--border-light);
+  border-radius: var(--radius-medium);
+}
+
 @keyframes busy-turn {
   to {
     transform: rotate(1turn);
@@ -1500,17 +1525,15 @@ input::placeholder {
     text-align: left;
   }
 
-  .detail-panel {
-    display: none;
-  }
-
-  .detail-panel--mobile-open {
+  .detail-panel--mobile-open[open] {
     position: fixed;
-    z-index: 10;
     inset: 0;
     display: block;
     width: 100%;
-    max-height: 100vh;
+    height: 100%;
+    max-width: none;
+    max-height: 100dvh;
+    overscroll-behavior: contain;
     overflow-y: auto;
     border-radius: 0;
     box-shadow: none;
@@ -1533,13 +1556,10 @@ input::placeholder {
     grid-column: auto;
   }
 
-  .dialog-backdrop {
-    align-items: end;
-    padding: var(--space-2);
-  }
-
   .dialog {
-    max-height: calc(100vh - 1rem);
+    inset: auto 0 var(--space-2);
+    width: calc(100% - 1rem);
+    max-height: calc(100dvh - 1rem);
     border-radius: 14px;
     box-shadow: 5px 5px 0 var(--color-ink);
   }

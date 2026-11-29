@@ -6,13 +6,13 @@
 
 | 字段 | 审计结果 |
 | --- | --- |
-| 仓库 | [takko9ei/Vibirding](https://github.com/takko9ei/Vibirding)，本机 `D:\Files\CodePlace\Vibirding` |
-| 分支与提交 | `v2`，HEAD `3b1faa2`。本机的 `origin/v2` 指向同一 SHA，未刷新远端引用。 |
-| 3.11 未提交差异 | 已修改 `DECISIONS.md`、`README.md`、`docs/STATUS.md`、`docs/architecture.md`、`frontend/src/pages/ObservationsPage.tsx`、`frontend/src/styles.css`。 |
-| 3.11 未跟踪文件 | `frontend/src/components/` 下的 `ConfirmDialog.tsx`、`EditObservationDialog.tsx`、`ObservationDetail.tsx`、`ObservationFilters.tsx`、`ObservationList.tsx`，以及 `frontend/src/pages/ObservationsPage.test.tsx`。 |
-| 本次产物 | `docs/handover/` 下六份交接文件。审计期间只编写交接文档，3.11 原差异保留。 |
-
-上一个开发任务完成了 3.11 实现、离线自动测试和文档更新，停在 review。原临时 Vite 已停止。本地入口曾返回 HTTP 200，当时容器之外的 FastAPI 代理目标未监听 8000，页面进入真实数据流的结果仍待 3.12 验收。没有正在实现的后续产品切片。
+| 仓库及工作区 | [takko9ei/Vibirding](https://github.com/takko9ei/Vibirding)，`/home/hatch/workspace/Vibirding` |
+| 任务及状态 | `3.12-frontend-acceptance`，切片 3.12，验收通过待 Muse review。2026-11-29 UTC |
+| 基线、分支与 HEAD | `v2 @ c5d3dbc`，`codex/3.12-frontend-acceptance`，HEAD `c5d3dbc9c9d4ec040cd30ad74696a04ba3956954` |
+| 已修改文档 | `docs/architecture.md`、`docs/STATUS.md`、`docs/handover/DEVELOPMENT_STATUS.md` |
+| 已修改前端 | `frontend/src/pages/{CapturePage,ObservationsPage}.tsx` 及同名 `.test.tsx`，`frontend/src/styles.css`，`frontend/src/components/{ConfirmDialog,EditObservationDialog,ObservationDetail,PhotoGrid}.tsx` |
+| 未跟踪文件 | `frontend/src/components/Modal.tsx`、`scripts/check_v2_frontend_acceptance.py` |
+| Git 交付 | 待审工作区差异；未暂存、提交、推送或合并。 |
 
 ## 完成度与证据
 
@@ -24,33 +24,58 @@
 | 3.1–3.7 API | 已提交 | `818dfa5`、`951ce72`、`6b54f00`、`621ea1d`、`ecba456`、`f5d74c9`、`c2dca9d`。上传、解析、确认、读、改、删和名录查询。 |
 | 3.8 API 总体验收 | 已提交，已验证 HTTP 生命周期 | `710b255`，真实 Uvicorn、隔离 DB 和媒体，固定模型/识别替身。历史全套回归 611/611。 |
 | 3.9 React 底座 | 已提交 | `7a1ec5f`，双路由、共享样式、API client/代理与构建。 |
-| 3.10 React 输入 | 已提交，组件交互有覆盖 | `3b1faa2`，`CapturePage.tsx` 和 7 条测试。三类输入、编辑与归属、确认、部分成功。输入页普通历史查询仍缺失。 |
-| 3.11 React 管理 | 已实现，工作区待 review | `ObservationsPage.tsx` 及其组件与 8 条测试。覆盖筛选、详情、照片、编辑、名录联想和二次确认删除。真实浏览器联调待验。 |
-| 3.12 / 第 4 步 | 尚未开始 | 前端总体验收、发布候选回归和 `v2.0` tag 仍待执行。 |
+| 3.10 React 输入 | 已提交，组件交互有覆盖 | `3b1faa2`，`CapturePage.tsx` 和 7 条测试。三类输入、编辑与归属、确认、部分成功。 |
+| 3.11 React 管理 | 已提交 | `c5d3dbc`。覆盖筛选、详情、照片、编辑、名录联想和二次确认删除。 |
+| 3.12 前端总体验收 | 验收通过，待 Muse review | 两页真实闭环，状态一致性回归，最近 N 条只读查询，1024 / 736 / 360px 响应式与弹层焦点检查。 |
+| 第 4 步 | 待做 | 发布候选回归和 `v2.0` tag。 |
 
-### 2026-11-29 复验
+### 2026-11-29 交接时的历史复验
 
 - 前端 `npm test` 15/15（输入页 7、管理页 8），`npm run typecheck`、`npm run lint`、`npm run build` 均通过。测试使用模拟 client 和 jsdom。
 - 本机最初的 TCP 连接受沙箱限制，Docker Linux engine 与 PostgreSQL 容器处于停止状态。使用本地网络审批并启动原有容器后，`evals/run_evals.py` 13/13、`evals/run_v2_evals.py` 6/6、`scripts/check_v2_api_acceptance.py` 37/37。API 验收确认临时 Uvicorn、schema 和媒体目录已清理。
 - v1 在线 11/13 是 [历史 S7 报告](../../evals/REPORT.md) 的结果。本次复验不调用真实供应商，不测当下线上模型表现。
 
-## 缺口与需要复现的问题
+## 3.12 验收命令与结果
+
+浏览器复跑需要已安装的前端依赖、可连接的 PostgreSQL、Python Playwright 和 Pillow。
+在仓库根目录可用 `.venv/bin/python -m pip install playwright pillow` 和
+`.venv/bin/python -m playwright install chromium --only-shell` 准备测试环境。运行脚本会启动
+临时 Vite 与 Uvicorn，每档创建独立 schema 和媒体目录，并在退出时清理。上传失败通过浏览器
+拦下一次请求来模拟，重试走实际代理和后端。部分成功通过在预览后移除临时名录中的一条物种
+制造过期引用，由正式批量写入服务返回逐条结果。
+
+| 命令 | 本轮结果 |
+| --- | --- |
+| `npm test`（`frontend/`） | 25/25，含 4 个状态一致性回归与 6 个只读查询用例 |
+| `npm run typecheck`（`frontend/`） | 通过 |
+| `npm run lint`（`frontend/`） | 通过 |
+| `npm run build`（`frontend/`） | 通过 |
+| `.venv/bin/python scripts/check_v2_frontend_acceptance.py` | Chromium 1024 / 736 / 360px，两页业务、可操作性及清理均通过 |
+| `.venv/bin/python evals/run_evals.py` | 13/13（离线） |
+| `.venv/bin/python evals/run_v2_evals.py` | 6/6（离线） |
+| `.venv/bin/python scripts/check_v2_api_acceptance.py` | 首跑受本机代理排除值中的 IPv6 格式影响。用 `NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost` 仅覆盖该进程后，37/37 |
+| `git diff --check` | 通过 |
+
+组件复现基线为 4 failed / 15 passed。依次复现上传失败后生成文字草稿并重试、详情请求未返回时
+刷新失败、打开编辑/删除后让列表刷新切换选择。修复后分别验证旧草稿禁用直至重新整理、
+详情可重试且忽略旧响应、PATCH/DELETE 继续使用打开时的记录 ID。
+
+清理复核确认临时 schema 剩余 0，临时媒体目录和离线 trace 目录已删除，验收启动的
+Vite、Uvicorn 和 Chromium 已关闭。本机 PostgreSQL 继续运行。开发测试未调用真实外部 provider。
+
+## 已知边界
 
 | 分类 | 证据及处理方向 |
 | --- | --- |
-| 已确认的需求缺口 | 输入页普通自然语言查历史见需求 §4.2、架构 §8.3。当前 `CapturePage.tsx` 只走 parse。发布前须明确实现与验收归属。 |
-| 静态发现，待专项复现 | `CapturePage.tsx` 的 `retryPhoto()` 可在预览时重试且未标记旧预览失效，`confirmWrite()` 直接使用最新媒体 ID。验证「上传失败 → 文本生成预览 → 重试上传 → 确认」是否用未经重新整理的媒体写入。 |
-| 静态发现，待专项复现 | `ObservationsPage.tsx` 的 `loadList()` 会使 pending 详情失效，列表失败分支只更新列表错误。验证刷新失败且已有详情 pending 时，详情能否退出加载并恢复。 |
-| 真实交互待验 | 管理页自定义对话框有 Escape 逻辑。无明确焦点约束与回归证据，需验证焦点进入、循环、回归、以及是否能通过背景交互改变编辑或删除目标。移动端详情和断点布局尚未实测。 |
 | 已知约束 | 解析同步且无识别缓存。确认无幂等键，响应丢失后查数据库再决定重试。PATCH 行锁保护事务，版本冲突检测未实现。上传与 DB 跨存储故障可能残留文件。 |
 | 领域边界 | 历史 v1 在线用例显示模糊数量留空、已指定鸟种可能跳过季节核验。近期 eBird 记录对任意历史日期和未出现物种的证明力有限。 |
 | 发布/环境未知 | 未验证远端实际 tag、Muse 运行能力、生产托管、供应商实时配额及授权条件。 |
 
 ## 交接后的唯一活动项
 
-- **任务 ID** `3.11-review`。状态 `review`。基线 `v2 @ 3b1faa2`。实现位于上面的本地工作区。
-- **恢复点** 已具备原差异和前端证据。首先核对当前 Git 状态，并针对管理页的恢复与修改目标做 review。按现行规则取得用户 review 结论，或确认已授权 Muse 作常规 review，然后单独提交 3.11。若发现问题，锁定当前切片并复现。
-- **下一可开发切片** 3.12，依赖 3.11 review 与提交。第 4 步依赖 3.12 审核。
+- **任务 ID** `3.12-frontend-acceptance`，状态 `review`。工单授权两页真实闭环、状态一致性、
+  布局与焦点检查、§8.3 的最小只读查询及文档收口。本轮要求内的验证无待补跑项。
+- **下一行动** Muse 审查当前工作区差异和验收记录，通过后统一提交 3.12。第 4 步随后调度。
 
 ### 后续任务记录模板
 

@@ -24,6 +24,7 @@ const emptyFilters: ObservationFilterValues = {
 }
 
 type LoadState = 'idle' | 'loading' | 'success' | 'error'
+type RecordDialog = { kind: 'edit' | 'delete'; target: ObservationDetailType }
 
 interface ObservationsPageProps {
   client?: ApiClient
@@ -60,17 +61,19 @@ export function ObservationsPage({ client = apiClient }: ObservationsPageProps) 
   const [detailState, setDetailState] = useState<LoadState>('idle')
   const [detailError, setDetailError] = useState<string | null>(null)
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false)
-  const [editOpen, setEditOpen] = useState(false)
-  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [dialog, setDialog] = useState<RecordDialog | null>(null)
   const [deletePending, setDeletePending] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [pageMessage, setPageMessage] = useState<string | null>(null)
   const listRequest = useRef(0)
   const detailRequest = useRef(0)
+  const detailPending = useRef(false)
+  const selection = useRef<string | null>(null)
   const initialLoadStarted = useRef(false)
 
   const loadDetail = useCallback(async (observationId: string) => {
     const requestId = ++detailRequest.current
+    detailPending.current = true
     setDetailState('loading')
     setDetailError(null)
     try {
@@ -83,6 +86,8 @@ export function ObservationsPage({ client = apiClient }: ObservationsPageProps) 
       setDetail(null)
       setDetailError(message(error))
       setDetailState('error')
+    } finally {
+      if (requestId === detailRequest.current) detailPending.current = false
     }
   }, [client])
 
@@ -92,7 +97,6 @@ export function ObservationsPage({ client = apiClient }: ObservationsPageProps) 
     knownDetail: ObservationDetailType | null = null,
   ) => {
     const requestId = ++listRequest.current
-    detailRequest.current += 1
     setListState('loading')
     setListError(null)
     try {
@@ -105,14 +109,17 @@ export function ObservationsPage({ client = apiClient }: ObservationsPageProps) 
         preferredId && response.items.some((item) => item.observation_id === preferredId)
           ? preferredId
           : response.items[0]?.observation_id ?? null
+      selection.current = nextId
       setSelectedId(nextId)
       if (!nextId) {
         detailRequest.current += 1
+        detailPending.current = false
         setDetail(null)
         setDetailState('idle')
         setDetailError(null)
       } else if (knownDetail && knownDetail.observation_id === nextId) {
         detailRequest.current += 1
+        detailPending.current = false
         setDetail(knownDetail)
         setDetailState('success')
         setDetailError(null)
@@ -123,6 +130,14 @@ export function ObservationsPage({ client = apiClient }: ObservationsPageProps) 
       if (requestId !== listRequest.current) return
       setListError(message(error))
       setListState('error')
+      if (detailPending.current) {
+        // A failed refresh must leave a retryable detail even if the old request never settles.
+        detailRequest.current += 1
+        detailPending.current = false
+        setDetail(null)
+        setDetailError('列表刷新失败，请重试详情。')
+        setDetailState('error')
+      }
     }
   }, [client, loadDetail])
 
@@ -154,6 +169,7 @@ export function ObservationsPage({ client = apiClient }: ObservationsPageProps) 
   }
 
   function selectObservation(observationId: string) {
+    selection.current = observationId
     setSelectedId(observationId)
     setMobileDetailOpen(true)
     setPageMessage(null)
@@ -162,29 +178,38 @@ export function ObservationsPage({ client = apiClient }: ObservationsPageProps) 
     void loadDetail(observationId)
   }
 
-  async function saveObservation(update: ObservationUpdateRequest) {
-    if (!selectedId) throw new Error('没有选中的观察记录。')
-    const updated = await client.updateObservation(selectedId, update)
-    setDetail(updated)
-    setDetailState('success')
-    await loadList(appliedFilters, updated.observation_id, updated)
+  async function saveObservation(targetId: string, update: ObservationUpdateRequest) {
+    const updated = await client.updateObservation(targetId, update)
+    if (selection.current === targetId) {
+      detailRequest.current += 1
+      detailPending.current = false
+      setDetail(updated)
+      setDetailState('success')
+      setDetailError(null)
+    }
+    await loadList(appliedFilters, selection.current, updated)
   }
 
-  async function deleteObservation() {
-    if (!selectedId || deletePending) return
-    const deletingId = selectedId
+  async function deleteObservation(deletingId: string) {
+    if (deletePending) return
     setDeletePending(true)
     setDeleteError(null)
     try {
       await client.deleteObservation(deletingId)
       setItems((current) => current.filter((item) => item.observation_id !== deletingId))
-      setSelectedId(null)
-      setDetail(null)
-      setDetailState('idle')
-      setDeleteOpen(false)
-      setMobileDetailOpen(false)
+      if (selection.current === deletingId) {
+        detailRequest.current += 1
+        detailPending.current = false
+        selection.current = null
+        setSelectedId(null)
+        setDetail(null)
+        setDetailState('idle')
+        setDetailError(null)
+        setMobileDetailOpen(false)
+      }
+      setDialog(null)
       setPageMessage('记录已删除；关联照片和原始批次仍然保留。')
-      await loadList(appliedFilters)
+      await loadList(appliedFilters, selection.current)
     } catch (error) {
       setDeleteError(message(error))
     } finally {
@@ -199,7 +224,7 @@ export function ObservationsPage({ client = apiClient }: ObservationsPageProps) 
       <div className="page-heading page-heading--records">
         <div>
           <p className="eyebrow">FIELD ARCHIVE / 02</p>
-          <h1 id="observations-title">观察记录</h1>
+          <h1 id="observations-title" tabIndex={-1}>观察记录</h1>
         </div>
         <Link className="button button--compact" to="/">＋ 记一笔</Link>
       </div>
@@ -254,36 +279,37 @@ export function ObservationsPage({ client = apiClient }: ObservationsPageProps) 
           mobileOpen={mobileDetailOpen}
           onCloseMobile={() => setMobileDetailOpen(false)}
           onDelete={() => {
+            if (!detail) return
             setDeleteError(null)
-            setDeleteOpen(true)
+            setDialog({ kind: 'delete', target: detail })
           }}
-          onEdit={() => setEditOpen(true)}
+          onEdit={() => detail && setDialog({ kind: 'edit', target: detail })}
           onRetry={() => selectedId && void loadDetail(selectedId)}
         />
       </div>
 
-      {editOpen && (
+      {dialog?.kind === 'edit' && (
         <EditObservationDialog
           client={client}
-          detail={detail}
-          onClose={() => setEditOpen(false)}
-          onSave={saveObservation}
+          detail={dialog.target}
+          onClose={() => setDialog(null)}
+          onSave={(update) => saveObservation(dialog.target.observation_id, update)}
           open
         />
       )}
-      <ConfirmDialog
+      {dialog?.kind === 'delete' && <ConfirmDialog
         confirmLabel="确认删除这条记录"
-        description={`将删除“${detail?.species_label ?? '待确认物种'}”这条观察记录。照片文件和原始批次不会被删除。`}
+        description={`将删除“${dialog.target.species_label ?? '待确认物种'}”这条观察记录。照片文件和原始批次不会被删除。`}
         error={deleteError}
         onCancel={() => {
-          setDeleteOpen(false)
+          setDialog(null)
           setDeleteError(null)
         }}
-        onConfirm={() => void deleteObservation()}
-        open={deleteOpen}
+        onConfirm={() => void deleteObservation(dialog.target.observation_id)}
+        open
         pending={deletePending}
         title="确定删除这条记录？"
-      />
+      />}
     </section>
   )
 }

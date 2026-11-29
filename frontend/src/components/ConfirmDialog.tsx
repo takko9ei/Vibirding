@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { Modal } from './Modal.tsx'
 
 interface ConfirmDialogProps {
   open: boolean
@@ -21,52 +21,37 @@ export function ConfirmDialog({
   onCancel,
   onConfirm,
 }: ConfirmDialogProps) {
-  useEffect(() => {
-    if (!open) return undefined
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape' && !pending) onCancel()
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [onCancel, open, pending])
-
   if (!open) return null
 
   return (
-    <div
-      className="dialog-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !pending) onCancel()
-      }}
+    <Modal
+      className="dialog dialog--confirm"
+      describedBy="confirm-description"
+      labelledBy="confirm-title"
+      onClose={onCancel}
+      pending={pending}
+      role="alertdialog"
     >
-      <section
-        aria-describedby="confirm-description"
-        aria-labelledby="confirm-title"
-        aria-modal="true"
-        className="dialog dialog--confirm"
-        role="alertdialog"
-      >
-        <span className="dialog__mark" aria-hidden="true">!</span>
-        <div>
-          <p className="eyebrow">PLEASE CONFIRM</p>
-          <h2 id="confirm-title">{title}</h2>
-          <p id="confirm-description">{description}</p>
+      <span className="dialog__mark" aria-hidden="true">!</span>
+      <div>
+        <p className="eyebrow">PLEASE CONFIRM</p>
+        <h2 id="confirm-title">{title}</h2>
+        <p id="confirm-description">{description}</p>
+      </div>
+      {error && (
+        <div className="error-box" role="alert">
+          <strong>删除失败</strong>
+          <span>{error}</span>
         </div>
-        {error && (
-          <div className="error-box" role="alert">
-            <strong>删除失败</strong>
-            <span>{error}</span>
-          </div>
-        )}
-        <div className="dialog__actions">
-          <button className="button button--secondary" disabled={pending} onClick={onCancel} type="button">
-            取消
-          </button>
-          <button className="button button--danger" disabled={pending} onClick={onConfirm} type="button">
-            {pending ? '正在删除…' : confirmLabel}
-          </button>
-        </div>
-      </section>
-    </div>
+      )}
+      <div className="dialog__actions">
+        <button className="button button--secondary" data-initial-focus disabled={pending} onClick={onCancel} type="button">
+          取消
+        </button>
+        <button className="button button--danger" disabled={pending} onClick={onConfirm} type="button">
+          {pending ? '正在删除…' : confirmLabel}
+        </button>
+      </div>
+    </Modal>
   )
 }

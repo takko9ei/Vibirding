@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { apiClient, type ApiClient } from '../api/client.ts'
-import type { BatchWriteResult, DraftObservation, ParseResult } from '../api/types.ts'
+import type { BatchWriteResult, DraftObservation, ObservationSummary, ParseResult } from '../api/types.ts'
 import { DraftCard } from '../components/DraftCard.tsx'
 import { NoteEditor } from '../components/NoteEditor.tsx'
 import { PhotoGrid, type LocalPhoto } from '../components/PhotoGrid.tsx'
@@ -10,6 +10,16 @@ const steps = ['输入', '智能整理', '确认']
 const maxPhotoBytes = 2 * 1024 * 1024
 
 type WorkflowPhase = 'input' | 'parsing' | 'preview' | 'confirming' | 'result'
+type RecentQuery =
+  | { status: 'loading' }
+  | { status: 'success'; items: ObservationSummary[] }
+  | { status: 'error'; message: string }
+
+function recentLimit(text: string) {
+  const match = /^最近\s*([0-9]+)\s*条(?:\s*记录)?$/u.exec(text.trim())
+  const limit = Number(match?.[1])
+  return limit >= 1 && limit <= 100 ? limit : null
+}
 
 interface CapturePageProps {
   client?: ApiClient
@@ -53,6 +63,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
   const [confirmError, setConfirmError] = useState<string | null>(null)
   const [previewIsStale, setPreviewIsStale] = useState(false)
   const [result, setResult] = useState<BatchWriteResult | null>(null)
+  const [recentQuery, setRecentQuery] = useState<RecentQuery | null>(null)
   const photosRef = useRef(photos)
 
   useEffect(() => {
@@ -68,10 +79,12 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
 
   const mediaIds = useMemo(() => uniqueSuccessfulMedia(photos), [photos])
   const uploadsPending = photos.some((photo) => photo.status === 'uploading')
-  const workflowPending = phase === 'parsing' || phase === 'confirming'
+  const workflowPending = phase === 'parsing' || phase === 'confirming' || recentQuery?.status === 'loading'
   const inputLocked = workflowPending || phase === 'result'
   const hasInput = text.trim().length > 0 || mediaIds.length > 0
   const canParse = hasInput && !uploadsPending && !workflowPending && phase !== 'result'
+  const queryLimit = photos.length === 0 ? recentLimit(text) : null
+  const canConfirm = phase === 'preview' && !previewIsStale && !uploadsPending && drafts.length > 0
   const assignedMedia = new Set(drafts.flatMap((draft) => draft.photo_ids))
   const unassignedCount = mediaIds.filter((mediaId) => !assignedMedia.has(mediaId)).length
   const activeStep = phase === 'input' ? 0 : phase === 'parsing' ? 1 : 2
@@ -79,6 +92,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
   function markSourceChanged() {
     if (phase === 'preview' || phase === 'confirming') setPreviewIsStale(true)
     setParseError(null)
+    setRecentQuery(null)
   }
 
   async function uploadPhoto(photo: LocalPhoto) {
@@ -148,6 +162,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
   function retryPhoto(photoId: string) {
     const target = photos.find((photo) => photo.localId === photoId)
     if (!target) return
+    markSourceChanged()
     setPhotos((current) =>
       current.map((photo) =>
         photo.localId === photoId
@@ -160,6 +175,20 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
 
   async function parseInput() {
     if (!canParse) return
+    if (queryLimit !== null) {
+      setPhase('input')
+      setDrafts([])
+      setWarnings([])
+      setPreviewIsStale(false)
+      setRecentQuery({ status: 'loading' })
+      try {
+        const { items } = await client.listObservations({ limit: queryLimit })
+        setRecentQuery({ status: 'success', items })
+      } catch (error) {
+        setRecentQuery({ status: 'error', message: errorMessage(error) })
+      }
+      return
+    }
     setPhase('parsing')
     setParseError(null)
     setConfirmError(null)
@@ -197,7 +226,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
   }
 
   async function confirmWrite() {
-    if (phase !== 'preview' || previewIsStale || drafts.length === 0) return
+    if (!canConfirm) return
     setPhase('confirming')
     setConfirmError(null)
     try {
@@ -294,7 +323,9 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
 
           {phase !== 'result' && (
             <button className="button button--primary" disabled={!canParse} onClick={parseInput} type="button">
-              {phase === 'parsing'
+              {queryLimit !== null
+                ? recentQuery?.status === 'loading' ? '正在查询…' : '查询最近记录'
+                : phase === 'parsing'
                 ? '正在智能整理…'
                 : drafts.length > 0
                   ? '重新整理观察笔记'
@@ -308,12 +339,33 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
           <div className="panel__heading">
             <div>
               <p className="eyebrow">PREVIEW</p>
-              <h2 id="preview-title">确认观察记录</h2>
+              <h2 id="preview-title">{recentQuery ? '最近记录' : '确认观察记录'}</h2>
             </div>
-            <span className="count-badge">{drafts.length} 条草稿</span>
+            {!recentQuery && <span className="count-badge">{drafts.length} 条草稿</span>}
           </div>
 
-          {phase === 'result' && result ? (
+          {recentQuery ? (
+            <div className="recent-query" aria-live="polite">
+              {recentQuery.status === 'loading' && <p>正在读取最近记录…</p>}
+              {recentQuery.status === 'error' && (
+                <div className="error-box" role="alert">
+                  <strong>最近记录读取失败</strong>
+                  <span>{recentQuery.message} 请再次点击“查询最近记录”重试。</span>
+                </div>
+              )}
+              {recentQuery.status === 'success' && (recentQuery.items.length ? (
+                <ul>
+                  {recentQuery.items.map((item) => (
+                    <li key={item.observation_id}>
+                      <strong>{item.species_label ?? '待确认物种'}</strong>
+                      <span>{item.obs_date ?? '未记录日期'} · {item.place ?? '未记录地点'}</span>
+                      {item.count !== null && <span>{item.count} 只</span>}
+                    </li>
+                  ))}
+                </ul>
+              ) : <p>还没有观察记录</p>)}
+            </div>
+          ) : phase === 'result' && result ? (
             <WriteResultPanel drafts={drafts} onReset={resetWorkspace} result={result} />
           ) : drafts.length > 0 ? (
             <div className="preview-content">
@@ -367,7 +419,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
                   </button>
                   <button
                     className="button button--primary"
-                    disabled={workflowPending || previewIsStale || drafts.length === 0}
+                    disabled={!canConfirm}
                     onClick={confirmWrite}
                     type="button"
                   >

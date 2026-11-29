@@ -52,6 +52,7 @@ export function PhotoGrid({
           event.target.value = ''
         }}
         ref={inputRef}
+        tabIndex={-1}
         type="file"
       />
       <button

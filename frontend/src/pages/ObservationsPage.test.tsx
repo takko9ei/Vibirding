@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from '../api/client.ts'
 import type { ObservationDetail, ObservationSummary } from '../api/types.ts'
 import { ObservationsPage } from './ObservationsPage.tsx'
@@ -93,9 +93,25 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
+beforeEach(() => {
+  // jsdom does not implement native dialogs or media queries.
+  HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  HTMLDialogElement.prototype.close = function () { this.open = false }
+  mockMobile(false)
+})
+
+function mockMobile(matches: boolean) {
+  vi.stubGlobal('matchMedia', () => ({
+    matches,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }))
+}
+
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 describe('ObservationsPage', () => {
@@ -188,6 +204,62 @@ describe('ObservationsPage', () => {
     expect(getObservation).toHaveBeenCalledTimes(2)
   })
 
+  it('offers detail recovery when a list refresh fails during a pending detail', async () => {
+    const user = userEvent.setup()
+    const firstDetail = deferred<ObservationDetail>()
+    const getObservation = vi.fn()
+      .mockReturnValueOnce(firstDetail.promise)
+      .mockResolvedValueOnce(detailFrom(summary1))
+    const listObservations = vi.fn()
+      .mockResolvedValueOnce({ items: [summary1] })
+      .mockRejectedValueOnce(new Error('列表刷新超时'))
+    renderPage(makeClient({ getObservation, listObservations }))
+
+    await screen.findByText('正在加载详情')
+    await user.click(screen.getByRole('button', { name: '筛选' }))
+    await screen.findByText('列表刷新超时')
+    expect(screen.queryByText('正在加载详情')).toBeNull()
+    await user.click(screen.getByRole('button', { name: '重试详情' }))
+    await screen.findByRole('heading', { name: '家燕' })
+    await act(() => firstDetail.resolve({ ...detailFrom(summary1), species_label: '旧请求' }))
+    expect(screen.queryByRole('heading', { name: '旧请求' })).toBeNull()
+    expect(screen.getByRole('heading', { name: '家燕' })).toBeTruthy()
+  })
+
+  it.each([
+    { open: '编辑记录', action: '保存修改', kind: 'dialog' as const },
+    { open: '删除记录', action: '确认删除这条记录', kind: 'alertdialog' as const },
+  ])('keeps the target of $open when an in-flight list refresh changes selection', async ({ open, action, kind }) => {
+    const user = userEvent.setup()
+    const refresh = deferred<{ items: ObservationSummary[] }>()
+    const listObservations = vi.fn()
+      .mockResolvedValueOnce({ items: [summary1, summary2] })
+      .mockReturnValueOnce(refresh.promise)
+      .mockResolvedValue({ items: [summary2] })
+    const updateObservation = vi.fn().mockResolvedValue(detailFrom(summary1))
+    const deleteObservation = vi.fn().mockResolvedValue(undefined)
+    renderPage(makeClient({ listObservations, updateObservation, deleteObservation }))
+
+    await screen.findByRole('heading', { name: '家燕' })
+    await user.click(screen.getByRole('button', { name: '筛选' }))
+    await user.click(screen.getByRole('button', { name: open }))
+    const dialog = screen.getByRole(kind)
+    await act(() => refresh.resolve({ items: [summary2] }))
+    await waitFor(() => expect(listObservations).toHaveBeenCalledTimes(2))
+    if (kind === 'dialog') {
+      expect((within(dialog).getByLabelText('物种') as HTMLInputElement).value).toBe('家燕')
+    } else {
+      expect(within(dialog).getByText(/将删除“家燕”/)).toBeTruthy()
+    }
+    await user.click(within(dialog).getByRole('button', { name: action }))
+    if (kind === 'dialog') {
+      expect(updateObservation).toHaveBeenCalledWith(observationId1, expect.anything())
+    } else {
+      expect(deleteObservation).toHaveBeenCalledWith(observationId1)
+    }
+    await waitFor(() => expect(screen.queryByRole(kind)).toBeNull())
+  })
+
   it('uses species suggestions, preserves failed edits, and refreshes after saving', async () => {
     const user = userEvent.setup()
     const updated = {
@@ -275,12 +347,11 @@ describe('ObservationsPage', () => {
   })
 
   it('opens and closes the same detail panel for the mobile layout', async () => {
+    mockMobile(true)
     const user = userEvent.setup()
     const client = makeClient()
     const { container } = renderPage(client)
-    await screen.findByRole('heading', { name: '家燕' })
-
-    await user.click(screen.getByRole('button', { name: /鸬鹚/ }))
+    await user.click(await screen.findByRole('button', { name: /鸬鹚/ }))
     expect(container.querySelector('.detail-panel--mobile-open')).toBeTruthy()
     await user.click(screen.getByRole('button', { name: '关闭记录详情' }))
     expect(container.querySelector('.detail-panel--mobile-open')).toBeNull()
