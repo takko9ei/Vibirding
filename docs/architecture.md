@@ -17,7 +17,7 @@
 **2.1–2.6 和 3.1–3.12 已完成并提交。** 3.12 随 PR #1 合并至 `v2`，合并提交
 `622401d` 是第 4 步复验基线，`5ac62b3` 为已标记的 `v2.0`。v2 遗留项 W1–W7 已随
 `2225360` 提交，发布证据见 [发布候选报告](handover/DEVELOPMENT_STATUS.md)。当前切片为
-**v3 B3**，范围以 [v3 审计 §4 B3](handover/V3_AUDIT_AND_PLAN.md#阶段-b--docker-部署与数据安全)
+**v3 C1**，范围以 [v3 审计 §4 C1](handover/V3_AUDIT_AND_PLAN.md#阶段-c--记录经历与列表)
 和本文第 10 节为准。
 
 **不迁移旧数据。** v1 真实 `data/` 为空；这次是 schema migration，不是数据 migration。
@@ -93,7 +93,7 @@ FastAPI、React 输入页与记录管理页、记录编辑/删除、批量预览
 
 ## 3. 目标目录结构
 
-以下是 v2 完成态和 B1 的部署增量。行内切片编号标明各模块的引入阶段。
+以下是 v2 完成态和 v3 当前切片的增量。行内切片编号标明各模块的引入阶段。
 
 ```text
 Vibirding/
@@ -134,6 +134,7 @@ Vibirding/
 │   │   ├── batch.py                      # 第 2.4 步：确认后的事务化批量写入
 │   │   ├── media.py                      # 第 3.1 步：哈希、校验、文件保存和去重
 │   │   ├── preview.py                    # 第 3.2 步：读取媒体并编排解析预览流水线
+│   │   ├── observation_query.py            # C1：观测查询条件与调用方适配
 │   │   └── observations.py               # 第 3.4–3.6 步：观测读取、编辑与删除服务
 │   └── api/
 │       ├── app.py                        # 第 3.1–3.7 步：FastAPI 工厂和当前 HTTP 路由
@@ -155,7 +156,8 @@ Vibirding/
 └── scripts/                              # 开发期自检、冒烟与本地维护
     ├── import_ebird_taxonomy.py           # 名录导入及预演
     ├── cleanup_orphan_media.py            # 孤儿媒体预演及清理
-    └── check_v3_b3_diagnostics.py         # B3：隔离服务故障注入和哨兵扫描
+    ├── check_v3_b3_diagnostics.py         # B3：隔离服务故障注入和哨兵扫描
+    └── check_v3_c1_observation_queries.py # C1：同一合成夹具对比 B3 与 C1
 ```
 
 ---
@@ -393,7 +395,7 @@ NULL。`photos` 行代表已经由上传阶段保存到文件系统的媒体元�
 | `memory/log.py` | 兼容层，只暴露 `append()` / `query()`；从 JSONL 实现替换为 repository。 |
 | `db/session.py` | 只负责 engine、session factory、事务边界和测试注入。 |
 | `db/models.py` | SQLAlchemy ORM 表映射，不能包含 LLM 或 HTTP 行为。 |
-| `db/repository.py` | 查询和持久化语义；不格式化给模型看的文本。 |
+| `db/repository.py` | 执行查询与持久化，把 C1 的共享条件转换为 SQL 谓词；不格式化给模型看的文本。 |
 | `services/taxonomy.py` | 第 2.3/3.7 步：eBird 名录适配/导入、名称映射，以及给 Web 使用的本地名录查询。 |
 | `services/media.py` | 第 3.1 步：流式限制上传大小、校验 JPEG、按 SHA-256 保存，并与 photos 元数据幂等去重。 |
 | `services/parse.py` | 第 2.1/2.2 步：文本拆分、照片预处理与草稿构造；解析阶段不写 observations。 |
@@ -403,6 +405,7 @@ NULL。`photos` 行代表已经由上传阶段保存到文件系统的媒体元�
 | `services/assembly.py` | 第 2.5 步：消费 dry-run 结果，复制并补全草稿、合并未匹配照片，输出统一确认前的 `ParseResult`；不写库。 |
 | `services/preview.py` | 第 3.2 步：校验并读取 `media_ids`，按请求顺序构造照片输入，编排拆分、识别和预览组装；只读数据库。 |
 | `services/observations.py` | 第 3.4–3.6 步：构造观测安全读模型，并在事务内执行单条编辑或删除。 |
+| `services/observation_query.py` | C1：定义观测读服务条件，把 Web 和 CLI 的各自输入转换为可复用的过滤条件。 |
 | `api/app.py` | 第 3.1 步起：FastAPI 应用工厂、路由装配、依赖注入和 HTTP 错误映射；不直接嵌入业务 SQL。 |
 | `api/deployment.py` | B1：生产服务工厂，装配同源前端与探针，并在启动阶段执行 Alembic。 |
 | `api/diagnostics.py` | B3：HTTP 关联、固定错误响应、服务日志字段白名单。 |
@@ -865,6 +868,30 @@ GET /api/species?q=<query>&limit=20
 
 ---
 
+### 6.18 C1 观测读服务契约
+
+| 类型 | 字段与语义 |
+| --- | --- |
+| `ObservationFilters` | `place`、`species_label`、`date_from`、`date_to` 为可空文本，`require_obs_date: bool` 表示仅排除 NULL。`species_id: UUID \| None` 为规范物种身份的预留条件，C1 只接受 `None`。 |
+| `ObservationPage` | `limit: int = 20`，范围 1–100。`offset: int = 0`，C1 只接受 0，表示从首条开始。 |
+| `ObservationCursor` | `sequence_no: int` 表示降序读取时上一页最后一条的排他边界。C1 只定义类型，由 C2 决定游标编码、条件绑定和执行契约。 |
+| `ObservationListQuery` | 封装 `filters: ObservationFilters` 和 `page: ObservationPage`，由 `ObservationReadService.list_observations` 消费。 |
+
+- `GET /api/observations` 保留 §6.12 的 HTTP 参数和 B3 固定错误响应，由 `ObservationListQuery.for_web`
+  把日期转为 ISO 文本并校验范围，移除地点和物种展示名两端空白。`species_id` 和 `offset` 仍按未知
+  HTTP 参数处理。响应只有 `items`，条数是返回的切片长度。B3 基线的 SQL、§6.12 和 3.4 验收均使用
+  `sequence_no DESC`，即使记录时间戳与插入次序不同。审计 §2.1 的时间戳排序描述与基线有出入。
+- 地点和物种展示名沿用大小写敏感的字面子串，转义 `%`、`_` 和转义字符。自由标签及已映射行均
+  按保存的展示值匹配。日期范围对原始 `obs_date` 文本进行包含端点的比较，数据库按相同文本规则
+  比较坏日期。任一日期界限都会排除 NULL，无日期条件时保留 NULL 和坏日期。
+- CLI 的 `read_log → Log.query` 只借用 `ObservationFilters.for_legacy_log` 与 repository 的过滤谓词。
+  地点和标签保持原值，空字符串仍匹配该列所有非 NULL 文本。无 `..` 的日期串不加日期条件。
+  有 `..` 时在第一处切开，两端去空白并允许为空或为任意文本，至少排除 NULL。CLI 继续按
+  `sequence_no ASC` 返回全部命中并沿用原工具输出。
+- Repository 用一套 SQL 谓词构造过滤，Web 和 CLI 各自保留排序、数量限制与返回形状。
+  Web 服务继续批量读取关联照片。列表调用方为 Web 观察记录页及「记一笔」最近 N 条查询，
+  CLI 通过 `Log.query` 复用条件。详情读取沿用 §6.12。对话、经历及生涯清单的接入留给后续切片。
+
 ## 7. 批量处理与权限流程（第 2 步）
 
 1. 文本拆分：将一篇笔记拆成多条草稿，地点、日期等共享上下文下发给每条。
@@ -1128,7 +1155,7 @@ S4 的离线自检在零环境变量下运行，针对上传和轮询用例同�
 本文把需求落实为当前契约；如果二者发生冲突，先按需求修正本文，禁止靠对话临时改号。
 `STATUS.md` 只记录本表的执行结果，README 只提供使用说明，二者都不能另立开发顺序。
 
-第 4 步已标记 `v2.0`，v2 遗留项收尾已经提交。当前只执行 **v3 B3**，切片交给 Muse 审查、提交和推送。
+第 4 步已标记 `v2.0`，v2 遗留项收尾已经提交。当前只执行 **v3 C1**，切片交给 Muse 审查、提交和推送。
 
 | 切片 | 状态 / 后续次序 | 只做什么 | 完成与停止条件 |
 | --- | --- | --- | --- |
@@ -1155,7 +1182,8 @@ S4 的离线自检在零环境变量下运行，针对上传和轮询用例同�
 | 4 v2 收尾发布 | 已完成（`5ac62b3`，`v2.0`） | 同步文档、运行完整离线回归、核查 Git 卫生并记录缺口。 | [发布候选报告](handover/DEVELOPMENT_STATUS.md) 留存命令、结果和待决处置。 |
 | v2 遗留项收尾 | 已完成并提交（`2225360`） | W1 品牌与帮助、W2 视觉验收、W3 写入重试与编辑冲突、W4 名录预演、W5 媒体清理、W6 S4 离线自检、W7 Git 忽略。 | 逐项留存复现和修复证据，全量离线回归通过。 |
 | v3 B1 生产服务形态与 Compose 全栈 | 已提交并推送（`03f5025`） | 同源托管、应用与 PostgreSQL 全栈、空库自动迁移、持久卷、存活及就绪探针。业务行为沿用 v2。 | 双页、离线整理与确认、故障区分、重启保留数据通过；v1 13/13、v2 6/6、API 47/47、前端 28/28 与类型检查、lint、构建全过。`docker build` 和 `docker compose up` 待在有 Docker 的主机上实跑。 |
-| v3 B3 诊断与安全日志 | **本地等价验收通过，待 Muse 审查** | §6.17 请求关联 ID、Web/DB/模型/识别四类故障与安全诊断，覆盖 R-22。 | T-22 与 B1 探针和同源专项 40/40，10 个哨兵扫描 8 份输出零命中。v1 13/13、v2 6/6、API 47/47、前端 28/28 与类型检查、lint、构建通过。本机无 Docker，容器和部署网关待验证。 |
+| v3 B3 诊断与安全日志 | 已提交并推送（`c54db27`） | §6.17 请求关联 ID、Web/DB/模型/识别四类故障与安全诊断，覆盖 R-22。 | T-22 与 B1 探针和同源专项 40/40，10 个哨兵扫描 8 份输出零命中。v1 13/13、v2 6/6、API 47/47、前端 28/28 与类型检查、lint、构建通过。本机无 Docker，容器和部署网关待验证。 |
+| v3 C1 观测读服务收口 | **本地等价验收通过，待 Muse 审查** | §6.18 类型化条件、Web 列表接线、CLI 复用谓词，保留 B3 行为。 | B3/C1 对比 Web 25/25、CLI 12/12。v1/v2 eval 13/13、6/6，API 47/47、读取 42/42，前端 28/28、类型检查、lint、构建、三档浏览器及 B1/B3 40/40。[本机验收记录](handover/V3_C1_ACCEPTANCE.md) 留存命令、矩阵与环境差异，真实 `docker compose up` 待有 Docker 的主机补做。 |
 
 ---
 

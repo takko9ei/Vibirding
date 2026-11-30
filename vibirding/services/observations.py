@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date
 from uuid import UUID
 
 from ..db.models import ObservationRow, PhotoRow, SessionRow
@@ -22,10 +21,7 @@ from ..schemas import (
     ObservationSummary,
     ObservationUpdateRequest,
 )
-
-
-class ObservationQueryError(ValueError):
-    """The requested management query has contradictory bounds."""
+from .observation_query import ObservationListQuery
 
 
 class ObservationNotFoundError(LookupError):
@@ -48,27 +44,11 @@ class ObservationReadService:
 
     def list_observations(
         self,
-        *,
-        limit: int = 20,
-        place: str | None = None,
-        species: str | None = None,
-        date_from: date | None = None,
-        date_to: date | None = None,
+        query: ObservationListQuery,
     ) -> ObservationListResponse:
-        if not 1 <= limit <= 100:
-            raise ObservationQueryError("limit must be between 1 and 100")
-        if date_from is not None and date_to is not None and date_from > date_to:
-            raise ObservationQueryError("date_from must not be after date_to")
-
-        clean_place = self._optional_filter(place)
-        clean_species = self._optional_filter(species)
         with self._session_factory() as session:
             rows = ObservationRepository(session).list_recent(
-                limit=limit,
-                place=clean_place,
-                species=clean_species,
-                date_from=date_from.isoformat() if date_from else None,
-                date_to=date_to.isoformat() if date_to else None,
+                query.filters, limit=query.page.limit,
             )
             photos = PhotoRepository(session).list_for_observations(
                 [row.id for row in rows]
@@ -89,13 +69,6 @@ class ObservationReadService:
                     f"observation not found: {observation_id}"
                 )
             return _detail_for_row(session, row)
-
-    @staticmethod
-    def _optional_filter(value: str | None) -> str | None:
-        if value is None:
-            return None
-        cleaned = value.strip()
-        return cleaned or None
 
     @staticmethod
     def _group_photos(

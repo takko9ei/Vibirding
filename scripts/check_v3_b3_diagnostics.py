@@ -96,10 +96,10 @@ def fixture_app():
     config.MEDIA_DIR = Path(os.environ["B3_MEDIA_DIR"])
     original_list = ObservationReadService.list_observations
 
-    def list_observations(self, **filters):
-        if filters["place"] == "test-web-error":
+    def list_observations(self, query):
+        if query.filters.place == "test-web-error":
             raise RuntimeError(FAKE_KEY + MODEL_TEXT)
-        return original_list(self, **filters)
+        return original_list(self, query)
 
     def openai_stub(**kwargs):
         assert kwargs["api_key"] == FAKE_KEY
