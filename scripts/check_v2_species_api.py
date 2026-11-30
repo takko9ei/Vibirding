@@ -203,7 +203,12 @@ with TemporaryDirectory(prefix="vibirding-species-api-") as temp_dir:
                 check("缺少 q 返回 422", client.get("/api/species").status_code == 422)
                 check("空字符串 q 返回 422", client.get("/api/species", params={"q": ""}).status_code == 422)
                 blank = client.get("/api/species", params={"q": "   "})
-                check("纯空白 q 返回 400", blank.status_code == 400 and "blank" in blank.text)
+                check(
+                    "纯空白 q 返回 400 并提示输入有效物种名",
+                    blank.status_code == 400
+                    and "请输入有效的物种名称" in blank.json()["detail"]
+                    and blank.json()["category"] == "web",
+                )
                 check("超过 100 字符 q 返回 422", client.get("/api/species", params={"q": "a" * 101}).status_code == 422)
                 check("limit=0 返回 422", client.get("/api/species", params={"q": "鸟", "limit": 0}).status_code == 422)
                 check("limit=51 返回 422", client.get("/api/species", params={"q": "鸟", "limit": 51}).status_code == 422)

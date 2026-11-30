@@ -187,7 +187,13 @@ with TemporaryDirectory(prefix="vibirding-observation-delete-") as temp_dir:
             check("非法 observation UUID 返回 422", client.delete("/api/observations/not-a-uuid").status_code == 422)
             unknown_id = uuid4()
             unknown = client.delete(f"/api/observations/{unknown_id}")
-            check("未知 observation 返回 404", unknown.status_code == 404 and str(unknown_id) in unknown.text)
+            check(
+                "未知 observation 返回 404，指引刷新列表且不回显 ID",
+                unknown.status_code == 404
+                and "刷新列表" in unknown.json()["detail"]
+                and unknown.json()["category"] == "web"
+                and str(unknown_id) not in unknown.text,
+            )
             check("非法与未知请求不修改数据", table_counts(session_factory) == before_bad_requests)
 
             legacy_deleted = client.delete(f"/api/observations/{legacy_id}")

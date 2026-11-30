@@ -1,3 +1,4 @@
+import { createUuid, isRequestId, requestIdHeader } from './requestId.ts'
 import type {
   BatchWriteResult,
   MediaUploadResponse,
@@ -14,14 +15,18 @@ import type {
 
 interface ErrorPayload {
   detail?: unknown
+  category?: unknown
 }
+
+const webUnavailable = '无法连接 Web 服务，请检查页面连接或服务是否已启动，再重试。'
 
 export class ApiError extends Error {
   readonly status: number
   readonly detail: unknown
 
-  constructor(status: number, detail: unknown) {
-    super(typeof detail === 'string' ? detail : `请求失败（${status}）`)
+  constructor(status: number, detail: unknown, requestId?: string) {
+    const message = typeof detail === 'string' ? detail : `请求失败（${status}）`
+    super(requestId ? `${message} 请求 ID ${requestId}` : message)
     this.name = 'ApiError'
     this.status = status
     this.detail = detail
@@ -30,26 +35,42 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers)
+  const sentId = createUuid()
+  headers.set(requestIdHeader, sentId)
   if (init?.body && !(init.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json')
   }
 
-  const response = await fetch(path, { ...init, headers })
+  let response: Response
+  try {
+    response = await fetch(path, { ...init, headers })
+  } catch {
+    throw new ApiError(0, webUnavailable, sentId)
+  }
+  const serverId = response.headers.get(requestIdHeader)
+  const requestId = isRequestId(serverId) ? serverId : sentId
   if (!response.ok) {
-    let detail: unknown = response.statusText
+    let detail = response.status >= 500 ? webUnavailable : '请求未能完成，请检查操作后重试。'
     try {
-      const payload = (await response.json()) as ErrorPayload
-      detail = payload.detail ?? detail
+      const payload = (await response.json()) as ErrorPayload | null
+      if (isRequestId(serverId) && typeof payload?.detail === 'string' &&
+          ['web', 'db', 'model'].some((category) => category === payload.category)) {
+        detail = payload.detail
+      }
     } catch {
-      // Keep the HTTP status text when the server did not return JSON.
+      // A gateway can send an empty body or an HTML error page.
     }
-    throw new ApiError(response.status, detail)
+    throw new ApiError(response.status, detail, requestId)
   }
 
   if (response.status === 204) {
     return undefined as T
   }
-  return (await response.json()) as T
+  try {
+    return (await response.json()) as T
+  } catch {
+    throw new ApiError(502, 'Web 服务响应无法读取，请稍后重试。', requestId)
+  }
 }
 
 function jsonBody(value: unknown): Pick<RequestInit, 'body'> {

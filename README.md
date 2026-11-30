@@ -117,6 +117,40 @@ python -m uvicorn vibirding.api.deployment:create_service_app --factory --host 1
 离线整理与确认、停库及重启。`docker build` 和 `docker compose up` 的真实容器验证待在有
 Docker 的主机上补做。
 
+### 查找 Web 故障（B3）
+
+| 类别 | 页面或 API 的表现 | 恢复操作 |
+| --- | --- | --- |
+| Web | 已打开的页面提示无法连接 Web 服务。网关可能返回 502，应用内故障返回 500 `web/failed`。 | 检查页面连接和服务进程，查看 `/healthz`，服务恢复后重试。 |
+| DB | 页面提示数据库暂时无法访问。业务 API 与就绪探针返回 503 `db_unavailable`。 | 稍后重试，持续失败时检查 PostgreSQL 和 `/readyz`。遇到 `migration_failed` 或 `migration_not_at_head` 时检查迁移和构建版本。 |
+| 模型 | 整理返回 502 `model/failed`，提示模型配置、请求失败或返回格式无效。 | 先重试整理。配置或格式问题持续时检查模型服务。已上传照片可以继续用于整理，纯照片整理不依赖 DeepSeek。 |
+| 识别 | 预览仍返回 200，整理提示标出识别失败的照片。没有草稿时页面也会显示。 | 检查照片或稍后重新整理，也可以补充文字说明物种。其他草稿仍可确认。 |
+
+从页面错误提示复制「请求 ID」，或在浏览器开发者工具的 Network 面板里查看该次请求响应头
+`X-Request-ID`。用 `docker compose logs app | grep -F "request_id=<ID>"` 查找关联日志，
+本地运行则在 Uvicorn 输出中查找。整理请求可对应 `parse`、模型及识别阶段，确认对应 `confirm`。
+连接中断时页面仍显示发出的 ID。若没有对应应用日志，检查网关和启动状态。每次 HTTP
+请求使用各自的 ID，页面重试确认会复用同一批次令牌。
+
+应用日志使用固定阶段、类别、状态、耗时、HTTP 状态和关联 ID。需要代理时仅透传 ID 和记录这些字段，
+关闭含请求路径、查询串或正文的访问日志与调试日志。Vite 原生 `DEBUG=vite:proxy` 会记录 URL，
+仅用于合成数据调试。CLI 原文回显与 agent trace 已登记为
+独立后续工作。B4 的备份清单留在受保护备份包内。
+
+B3 用 Node 24.22.1、npm 10.9.4、Python 3.12.3、真实 Uvicorn、Vite、Chromium 及
+从缓存 Debian 包解包的 PostgreSQL 16.15 在本机等价验收。构建前端后，用解包安装目录下的
+`initdb` 和 `pg_ctl` 运行下列脚本。它会启动并清理一次性 loopback 数据库、媒体目录和 Web
+进程，保留故障输出供审查。沿用系统 PostgreSQL 二进制时可直接指向对应的 `bin` 目录。
+脚本另需 Python Playwright、Chromium 和 Pillow。
+
+```bash
+LD_LIBRARY_PATH="$pg_root/usr/lib/x86_64-linux-gnu" .venv/bin/python scripts/check_v3_b3_diagnostics.py \
+  --pg-bin "$pg_root/usr/lib/postgresql/16/bin" --output-dir /var/tmp/vibirding-b3-diagnostics
+```
+
+脚本使用合成输入与 provider 桩。当前主机无 Docker，真实容器构建、`docker compose up`
+和部署网关仍待目标环境验证。
+
 ### 源码开发
 
 需要 Python 3.10+ 和本地 PostgreSQL。使用 Compose 时需要 Docker。启动 Web 前端还需要

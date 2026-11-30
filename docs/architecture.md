@@ -17,7 +17,7 @@
 **2.1–2.6 和 3.1–3.12 已完成并提交。** 3.12 随 PR #1 合并至 `v2`，合并提交
 `622401d` 是第 4 步复验基线，`5ac62b3` 为已标记的 `v2.0`。v2 遗留项 W1–W7 已随
 `2225360` 提交，发布证据见 [发布候选报告](handover/DEVELOPMENT_STATUS.md)。当前切片为
-**v3 B1**，范围以 [v3 审计 §4 B1](handover/V3_AUDIT_AND_PLAN.md#阶段-b--docker-部署与数据安全)
+**v3 B3**，范围以 [v3 审计 §4 B3](handover/V3_AUDIT_AND_PLAN.md#阶段-b--docker-部署与数据安全)
 和本文第 10 节为准。
 
 **不迁移旧数据。** v1 真实 `data/` 为空；这次是 schema migration，不是数据 migration。
@@ -137,7 +137,8 @@ Vibirding/
 │   │   └── observations.py               # 第 3.4–3.6 步：观测读取、编辑与删除服务
 │   └── api/
 │       ├── app.py                        # 第 3.1–3.7 步：FastAPI 工厂和当前 HTTP 路由
-│       └── deployment.py                 # B1：服务入口、启动迁移、探针与前端托管
+│       ├── deployment.py                 # B1：服务入口、启动迁移、探针与前端托管
+│       └── diagnostics.py                # B3：关联 ID、故障响应和日志白名单
 ├── frontend/                             # 第 3.9 步起：Vite + React + TypeScript
 │   ├── src/
 │   │   ├── api/                          # HTTP client 与公开 API 类型
@@ -153,7 +154,8 @@ Vibirding/
 ├── evals/                                # 保留 v1 eval，后续新增 v2 用例
 └── scripts/                              # 开发期自检、冒烟与本地维护
     ├── import_ebird_taxonomy.py           # 名录导入及预演
-    └── cleanup_orphan_media.py            # 孤儿媒体预演及清理
+    ├── cleanup_orphan_media.py            # 孤儿媒体预演及清理
+    └── check_v3_b3_diagnostics.py         # B3：隔离服务故障注入和哨兵扫描
 ```
 
 ---
@@ -403,6 +405,7 @@ NULL。`photos` 行代表已经由上传阶段保存到文件系统的媒体元�
 | `services/observations.py` | 第 3.4–3.6 步：构造观测安全读模型，并在事务内执行单条编辑或删除。 |
 | `api/app.py` | 第 3.1 步起：FastAPI 应用工厂、路由装配、依赖注入和 HTTP 错误映射；不直接嵌入业务 SQL。 |
 | `api/deployment.py` | B1：生产服务工厂，装配同源前端与探针，并在启动阶段执行 Alembic。 |
+| `api/diagnostics.py` | B3：HTTP 关联、固定错误响应、服务日志字段白名单。 |
 | `frontend/` | 第 3.9–3.12 步：输入预览确认和记录管理；不重复后端规则。 |
 
 ---
@@ -648,8 +651,8 @@ POST /api/parse
 - 模型调用失败或模型没有返回合规拆分结构时返回 502；请求自身的批次语义错误返回 400。
   已存在但文件缺失的媒体不伪装成 404，而是作为该照片的识别失败出现在预览 warning 中。
 - `create_app(session_factory=None, media_dir=None, parse_service=None)` 允许测试注入完整预览服务；
-  正式服务只在首次调用 `/api/parse` 时惰性创建 DeepSeek/懂鸟流水线，因此缺少 AI key 不应
-  阻止独立的 `/api/media` 上传能力启动。
+  正式服务在文本分支实际运行时才构造 DeepSeek 客户端。缺少模型配置时，独立上传和纯照片预览
+  仍可运行；识别失败文案和故障诊断见 §6.17。
 - 3.2 只读取 `photos` / `species`：不缓存识别候选，不修改媒体元数据，不创建 session 或
   observation。重复 parse 可以重新计算但不能产生数据库副作用；确认写入仍只属于后续
   `POST /api/observations`。
@@ -814,15 +817,51 @@ GET /api/species?q=<query>&limit=20
   探针禁止缓存，独立于业务 OpenAPI。
 - 镜像通过 `VIBIRDING_BUILD_SHA` 构建参数注入实际提交 SHA，并作为运行环境变量读取。
   提供 SHA 时 `build_type="release"`；未提供时 `build_type="development"` 且
-  `build_sha=null`。运行过程无 Git 依赖。
+  `build_sha=null`。B3 只接受完整的 40 位小写十六进制 Git SHA，其他值按开发构建处理。
+  运行过程无 Git 依赖。就绪探针只回显迁移脚本中声明的版本，未知版本返回 `db_revisions=null`。
 - 无 HTTP 响应时通过进程或容器状态识别应用尚未监听，再看启动日志定位原因。启动时无法连接
   PostgreSQL 会记录 `status=db_unavailable`，已经连接但迁移或版本校验失败会记录
   `status=migration_failed`，两者都终止启动。成功启动后遇到 DB 故障，存活探针仍为 200，
-  就绪探针报告 503。浏览器沿用列表加载失败和重试提示。
+  就绪探针报告 503。浏览器按 §6.17 展示状态及恢复操作。
 - Compose 根据 PostgreSQL TCP 健康状态启动 `app`，再使用 `/readyz` 检查应用健康。
   复用 `vibirding_postgres_data`，新增 `vibirding_media_data` 挂载在镜像固定的 `/app/media`。
   应用以固定非 root UID/GID `10001` 运行，卷内文件可跨镜像构建继续访问。应用端口默认绑定
   宿主机 loopback。凭证通过环境变量注入，变量用法见 [README](../README.md)。
+
+### 6.17 B3 Web 诊断与日志契约
+
+- 进入应用的 HTTP 请求一律使用 `X-Request-ID`。仅单个、标准小写连字符 UUIDv4 沿用；
+  缺失、重复或形状无效时生成 UUIDv4。请求上下文和响应头使用同一 ID，包含校验失败和探针。
+  浏览器每次 API 调用生成新的 ID，预览或确认重试也生成新的 ID，确认的 `client_token` 仍按
+  §6.11 重用。应用未监听或网关未转发到应用时没有应用响应头，浏览器仍可显示发出的 ID。
+  代理可沿用请求头并透传响应头，ID 仅作检索线索。
+- API 非 2xx 错误使用 `{"detail": str, "category": str, "status": str}`，各类 HTTP 状态、
+  机器状态和文案见下表。Web 请求错误保留原有 4xx 状态，使用固定校验/业务文案及
+  `status="rejected"`。422 文案为「请求格式不正确，请检查输入后重试。」。未知资源错误
+  说明应检查的对象，不回显查询值。版本冲突保留「记录已更新，请刷新」。
+  B1 探针保留 §6.16 的专用响应。单图失败沿用 200 的 `warnings[]`，其余成功业务响应不变。
+
+| 类别 | 条件及状态 | 用户可见说明及操作 |
+| --- | --- | --- |
+| Web `web` | 请求未到应用，浏览器无法连接或收到网关错误 | 「无法连接 Web 服务，请检查页面连接或服务是否已启动，再重试。」；通过进程状态和启动日志判断应用是否监听。 |
+| Web `web` | 意外应用错误，500 `failed` | 「Web 服务处理失败，请稍后重试；若仍失败，请用请求 ID 定位。」 |
+| DB `db` | 业务库访问异常，503 `db_unavailable` | 「数据库暂时无法访问，请稍后重试；若仍失败，请检查数据库和就绪探针。」 |
+| DB `db` | B1 的 `migration_failed`、`migration_not_at_head` | 启动失败或就绪 503；检查迁移和对应构建版本，恢复后重试。 |
+| 模型 `model` | 初始化、请求或结构校验失败，502 `failed` | 初始化「文字整理模型暂时不可用，请检查模型服务配置后重试。」；请求「文字整理模型请求失败，请稍后重试。」；结构「文字整理模型返回的格式无效，请重试整理；若仍失败，请检查模型服务。」 |
+| 识别 `recognition` | 单图失败，200 警告，日志结果 `failed` | 「照片识别失败，请检查照片或稍后重试整理，也可手动指定物种。」；预览在零草稿时仍显示警告，可用整理请求的响应头定位。无鸟种使用独立的 `unrecognized` 诊断结果和既有识别提示。 |
+
+- `api/diagnostics.py` 集中发出诊断，只接受固定阶段和结果词。字段为 `stage`、`category`、
+  `status`、`elapsed_ms`、`request_id`（请求内）、`http_status`（有响应时）。解析/确认
+  分别记录 `parse`/`confirm`，模型子阶段为 `model_init`、`model_request`、`model_structure`，
+  识别阶段为 `recognition`。探针记录 B1 的 `alive`、`ready`、`db_unavailable` 和
+  `migration_not_at_head`，启动沿用 `migrating`、`ready`、`db_unavailable` 和
+  `migration_failed`。无 HTTP 请求的启动日志没有请求 ID。浏览器确认失败仍可重试同一批次。
+- 服务进程关闭带原始路径或查询串的访问日志与 ASGI trace，压制依赖的原始诊断。
+  应用日志和错误响应禁止包含正文、地点、原文件名、媒体哈希、凭证、请求路径/查询串、
+  原始异常或校验输入。Vite 开发代理失败时记录 `stage=proxy`、`category=web`、
+  `status=failed`、`http_status=502` 和可用的有效关联 ID。部署网关使用同一字段边界。
+  CLI 原文回显与 agent trace 归独立后续工作；备份清单尚无入口，B4 的清单及其中的哈希留在
+  受保护备份包内，Web 日志只记录允许字段。
 
 ---
 
@@ -1089,7 +1128,7 @@ S4 的离线自检在零环境变量下运行，针对上传和轮询用例同�
 本文把需求落实为当前契约；如果二者发生冲突，先按需求修正本文，禁止靠对话临时改号。
 `STATUS.md` 只记录本表的执行结果，README 只提供使用说明，二者都不能另立开发顺序。
 
-第 4 步已标记 `v2.0`，v2 遗留项收尾已经提交。当前只执行 **v3 B1**，切片交给 Muse 审查、提交和推送。
+第 4 步已标记 `v2.0`，v2 遗留项收尾已经提交。当前只执行 **v3 B3**，切片交给 Muse 审查、提交和推送。
 
 | 切片 | 状态 / 后续次序 | 只做什么 | 完成与停止条件 |
 | --- | --- | --- | --- |
@@ -1115,7 +1154,8 @@ S4 的离线自检在零环境变量下运行，针对上传和轮询用例同�
 | 3.12 前端总体验收 | 已合并（PR #1，`622401d`） | 两页真实联调、键盘/触控/响应式验收，修复可复现的状态问题，并补齐 §8.3 最近 N 条只读查询。 | 真实浏览器核心流程通过，1024/736/360px 无页面横向溢出。前端 25/25、离线 13/13 与 6/6、API 37/37。 |
 | 4 v2 收尾发布 | 已完成（`5ac62b3`，`v2.0`） | 同步文档、运行完整离线回归、核查 Git 卫生并记录缺口。 | [发布候选报告](handover/DEVELOPMENT_STATUS.md) 留存命令、结果和待决处置。 |
 | v2 遗留项收尾 | 已完成并提交（`2225360`） | W1 品牌与帮助、W2 视觉验收、W3 写入重试与编辑冲突、W4 名录预演、W5 媒体清理、W6 S4 离线自检、W7 Git 忽略。 | 逐项留存复现和修复证据，全量离线回归通过。 |
-| v3 B1 生产服务形态与 Compose 全栈 | **本地等价验收通过，待 Muse 审查** | 同源托管、应用与 PostgreSQL 全栈、空库自动迁移、持久卷、存活及就绪探针。业务行为沿用 v2。 | 双页、离线整理与确认、故障区分、重启保留数据通过；v1 13/13、v2 6/6、API 47/47、前端 28/28 与类型检查、lint、构建全过。`docker build` 和 `docker compose up` 待在有 Docker 的主机上实跑。 |
+| v3 B1 生产服务形态与 Compose 全栈 | 已提交并推送（`03f5025`） | 同源托管、应用与 PostgreSQL 全栈、空库自动迁移、持久卷、存活及就绪探针。业务行为沿用 v2。 | 双页、离线整理与确认、故障区分、重启保留数据通过；v1 13/13、v2 6/6、API 47/47、前端 28/28 与类型检查、lint、构建全过。`docker build` 和 `docker compose up` 待在有 Docker 的主机上实跑。 |
+| v3 B3 诊断与安全日志 | **本地等价验收通过，待 Muse 审查** | §6.17 请求关联 ID、Web/DB/模型/识别四类故障与安全诊断，覆盖 R-22。 | T-22 与 B1 探针和同源专项 40/40，10 个哨兵扫描 8 份输出零命中。v1 13/13、v2 6/6、API 47/47、前端 28/28 与类型检查、lint、构建通过。本机无 Docker，容器和部署网关待验证。 |
 
 ---
 

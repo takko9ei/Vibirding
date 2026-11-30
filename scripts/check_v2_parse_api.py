@@ -344,7 +344,12 @@ with TemporaryDirectory(prefix="vibirding-parse-api-") as temp_dir:
                 json={"text": "不应调用模型", "media_ids": [unknown_id]},
             )
             check("未知媒体返回 404", unknown.status_code == 404, unknown.text)
-            check("404 明确列出未知媒体", unknown_id in unknown.json()["detail"])
+            check(
+                "404 指引重新上传且不回显媒体 ID",
+                "重新上传" in unknown.json()["detail"]
+                and unknown_id not in unknown.text
+                and unknown.json()["category"] == "web",
+            )
             check(
                 "未知媒体在任何外部调用前拒绝",
                 (llm._i, len(bird_identifier.seen_paths)) == external_counts,

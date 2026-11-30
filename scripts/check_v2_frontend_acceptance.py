@@ -424,9 +424,22 @@ def capture(page, base, factory, stale_species_id, photos, requests, issues):
     reset()
 
     failed_upload = f"{base}/api/media"
-    page.route(failed_upload, lambda route: route.fulfill(status=503, json={"detail": "验收：首次上传失败"}), times=1)
+    upload_problem = "数据库暂时无法访问，请稍后重试；若仍失败，请检查数据库和就绪探针。"
+    failed_upload_ids = []
+
+    def fail_first_upload(route):
+        request_id = route.request.headers["x-request-id"]
+        failed_upload_ids.append(request_id)
+        route.fulfill(
+            status=503,
+            headers={"X-Request-ID": request_id},
+            json={"detail": upload_problem, "category": "db", "status": "db_unavailable"},
+        )
+
+    page.route(failed_upload, fail_first_upload, times=1)
     upload.set_input_files({"name": "reassigned.jpg", "mimeType": "image/jpeg", "buffer": photos[1]})
-    expect(page.get_by_text("失败：验收：首次上传失败")).to_be_visible()
+    expect(page.get_by_text(f"失败：{upload_problem}", exact=False)).to_be_visible()
+    expect(page.get_by_text(f"请求 ID {failed_upload_ids[0]}", exact=False)).to_be_visible()
     visual_spec(page, issues, "记一笔/上传失败")
     note.fill("在混合公园看见灰喜鹊")
     confirm = preview(1)
