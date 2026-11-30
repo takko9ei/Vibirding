@@ -22,6 +22,18 @@ PLACE_COORDS: dict[str, tuple[float, float]] = {
     "井之头恩赐公园": (35.6997, 139.5737),  # Inokashira Park, Musashino, Tokyo
 }
 
+# Exact alternate spellings maintained alongside the canonical place names.
+PLACE_ALIASES: dict[str, str] = {
+    "登戸": "登户",
+}
+
+
+def resolve_place_name(place: str) -> str | None:
+    """Resolve a canonical name or a maintained alias for a quick memo."""
+    name = place.strip()
+    canonical = PLACE_ALIASES.get(name, name)
+    return canonical if canonical in PLACE_COORDS else None
+
 
 def resolve_place(place: str | None) -> tuple[float, float] | None:
     """Return the spot's (lat, lng), or None if it isn't in the table.

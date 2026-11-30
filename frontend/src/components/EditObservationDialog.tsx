@@ -127,6 +127,7 @@ export function EditObservationDialog({
       .split(/[，,]/)
       .map((flag) => flag.trim())
       .filter(Boolean)
+      .filter((flag) => !values.count || (flag !== 'count_many' && flag !== 'count_unknown'))
     const patch: ObservationUpdateRequest = {
       version: detail.version,
       place: nullable(values.place),

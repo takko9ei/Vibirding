@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, apiClient, type ApiClient } from '../api/client.ts'
 import { createUuid } from '../api/requestId.ts'
-import type { BatchWriteResult, DraftObservation, ObservationCreateRequest, ObservationSummary, ParseResult } from '../api/types.ts'
+import type { BatchWriteResult, DraftObservation, ObservationCreateRequest, ObservationSummary, QuickMemoParseResult } from '../api/types.ts'
 import { DraftCard } from '../components/DraftCard.tsx'
 import { NoteEditor } from '../components/NoteEditor.tsx'
 import { PhotoGrid, type LocalPhoto } from '../components/PhotoGrid.tsx'
 import { WriteResultPanel } from '../components/WriteResultPanel.tsx'
+import { clearQuickMemoDraft, loadQuickMemoDraft, saveQuickMemoDraft, tokyoDate } from './quickMemoDraft.ts'
 
 const steps = ['输入', '智能整理', '确认']
 const maxPhotoBytes = 2 * 1024 * 1024
@@ -55,18 +56,45 @@ function uniqueSuccessfulMedia(photos: LocalPhoto[]): string[] {
 }
 
 export function CapturePage({ client = apiClient }: CapturePageProps) {
-  const [text, setText] = useState('')
-  const [photos, setPhotos] = useState<LocalPhoto[]>([])
-  const [phase, setPhase] = useState<WorkflowPhase>('input')
-  const [drafts, setDrafts] = useState<DraftObservation[]>([])
+  const [restoredMemo] = useState(loadQuickMemoDraft)
+  const [memoDate, setMemoDate] = useState(restoredMemo?.referenceDate ?? null)
+  const [trip, setTrip] = useState<QuickMemoParseResult['trip'] | null>(() => {
+    const first = restoredMemo?.pending?.observations[0]
+    return restoredMemo && first ? {
+      place: first.place,
+      obs_date: first.obs_date,
+      time_of_day: first.time_of_day,
+      timezone: 'Asia/Tokyo',
+      reference_date: restoredMemo.referenceDate,
+    } : null
+  })
+  const [memoStorageFailed, setMemoStorageFailed] = useState(false)
+  const [text, setText] = useState(restoredMemo?.text ?? '')
+  const [photos, setPhotos] = useState<LocalPhoto[]>(() =>
+    (restoredMemo?.attachments ?? []).map(({ name, upload }, index) => ({
+      localId: `${upload.media_id}-${index}`, name, file: null, previewUrl: upload.url,
+      status: 'success', upload, error: null, canRetry: false,
+    })),
+  )
+  const [phase, setPhase] = useState<WorkflowPhase>(restoredMemo?.pending ? 'preview' : 'input')
+  const [drafts, setDrafts] = useState<DraftObservation[]>(restoredMemo?.pending?.observations ?? [])
   const [warnings, setWarnings] = useState<string[]>([])
   const [parseError, setParseError] = useState<string | null>(null)
   const [confirmError, setConfirmError] = useState<string | null>(null)
-  const [pendingConfirmation, setPendingConfirmation] = useState<ObservationCreateRequest | null>(null)
+  const [pendingConfirmation, setPendingConfirmation] = useState(restoredMemo?.pending ?? null)
   const [previewIsStale, setPreviewIsStale] = useState(false)
   const [result, setResult] = useState<BatchWriteResult | null>(null)
   const [recentQuery, setRecentQuery] = useState<RecentQuery | null>(null)
   const photosRef = useRef(photos)
+
+  useEffect(() => {
+    if (!memoDate) return
+    const saved = text || photos.length || pendingConfirmation
+      ? saveQuickMemoDraft(text, memoDate, photos, pendingConfirmation)
+      : clearQuickMemoDraft()
+    const timer = window.setTimeout(() => setMemoStorageFailed(!saved), 0)
+    return () => window.clearTimeout(timer)
+  }, [text, memoDate, photos, pendingConfirmation])
 
   useEffect(() => {
     photosRef.current = photos
@@ -74,7 +102,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
 
   useEffect(
     () => () => {
-      photosRef.current.forEach((photo) => URL.revokeObjectURL(photo.previewUrl))
+      photosRef.current.forEach((photo) => { if (photo.file) URL.revokeObjectURL(photo.previewUrl) })
     },
     [],
   )
@@ -85,7 +113,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
   const inputLocked = workflowPending || phase === 'result' || pendingConfirmation !== null
   const hasInput = text.trim().length > 0 || mediaIds.length > 0
   const canParse = hasInput && !uploadsPending && !inputLocked
-  const queryLimit = photos.length === 0 ? recentLimit(text) : null
+  const queryLimit = !memoDate && photos.length === 0 ? recentLimit(text) : null
   const canConfirm = phase === 'preview' && !previewIsStale && !uploadsPending && drafts.length > 0
   const assignedMedia = new Set(drafts.flatMap((draft) => draft.photo_ids))
   const unassignedCount = mediaIds.filter((mediaId) => !assignedMedia.has(mediaId)).length
@@ -98,6 +126,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
   }
 
   async function uploadPhoto(photo: LocalPhoto) {
+    if (!photo.file) return
     try {
       const upload = await client.uploadMedia(photo.file)
       setPhotos((current) =>
@@ -131,6 +160,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
       const validationError = validatePhoto(file)
       return {
         localId: localId(),
+        name: file.name,
         file,
         previewUrl: URL.createObjectURL(file),
         status: validationError ? 'error' : 'uploading',
@@ -149,7 +179,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
     const target = photos.find((photo) => photo.localId === photoId)
     if (!target) return
     markSourceChanged()
-    URL.revokeObjectURL(target.previewUrl)
+    if (target.file) URL.revokeObjectURL(target.previewUrl)
     setPhotos((current) => current.filter((photo) => photo.localId !== photoId))
     if (target.upload) {
       setDrafts((current) =>
@@ -159,6 +189,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
         })),
       )
     }
+    clearMemoIfEmpty(text, photos.length - 1)
   }
 
   function retryPhoto(photoId: string) {
@@ -175,7 +206,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
     void uploadPhoto(target)
   }
 
-  async function parseInput() {
+  async function parseInput(quickMemo = false) {
     if (!canParse) return
     if (queryLimit !== null) {
       setPhase('input')
@@ -194,22 +225,38 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
     setPhase('parsing')
     setParseError(null)
     setConfirmError(null)
+    const referenceDate = quickMemo ? memoDate ?? tokyoDate() : null
+    if (referenceDate) {
+      setMemoDate(referenceDate)
+      setMemoStorageFailed(!saveQuickMemoDraft(text, referenceDate, photos, null))
+      setDrafts([])
+      setWarnings([])
+      setTrip(null)
+      setPreviewIsStale(false)
+    }
     try {
-      const parsed: ParseResult = await client.parse({ text, media_ids: mediaIds })
+      const parsed = await client.parse({
+        text,
+        media_ids: mediaIds,
+        ...(referenceDate ? { mode: 'quick_memo', reference_date: referenceDate } : {}),
+      })
       setDrafts(parsed.draft_observations)
       setWarnings(parsed.warnings)
+      if ('trip' in parsed) setTrip(parsed.trip)
       setPreviewIsStale(false)
       setPhase('preview')
     } catch (error) {
       setParseError(errorMessage(error))
-      setPhase(drafts.length > 0 ? 'preview' : 'input')
+      setPhase(!quickMemo && drafts.length > 0 ? 'preview' : 'input')
     }
   }
 
   function updateDraft(nextDraft: DraftObservation) {
+    const shared = { place: nextDraft.place, obs_date: nextDraft.obs_date, time_of_day: nextDraft.time_of_day }
+    if (trip) setTrip({ ...trip, ...shared })
     setDrafts((current) =>
       current.map((draft) =>
-        draft.client_draft_id === nextDraft.client_draft_id ? nextDraft : draft,
+        draft.client_draft_id === nextDraft.client_draft_id ? nextDraft : trip ? { ...draft, ...shared } : draft,
       ),
     )
     setConfirmError(null)
@@ -236,11 +283,18 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
       confirmed: true,
       client_token: createUuid(),
     }
+    if (memoDate) {
+      setMemoStorageFailed(!saveQuickMemoDraft(text, memoDate, photos, request))
+    }
     setPendingConfirmation(request)
     setPhase('confirming')
     setConfirmError(null)
     try {
       const writeResult = await client.createObservations(request)
+      if (memoDate) {
+        setMemoStorageFailed(!clearQuickMemoDraft())
+        setMemoDate(null)
+      }
       setPendingConfirmation(null)
       setResult(writeResult)
       setPhase('result')
@@ -257,7 +311,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
   }
 
   function resetWorkspace() {
-    photos.forEach((photo) => URL.revokeObjectURL(photo.previewUrl))
+    photos.forEach((photo) => { if (photo.file) URL.revokeObjectURL(photo.previewUrl) })
     setText('')
     setPhotos([])
     setDrafts([])
@@ -265,8 +319,26 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
     setParseError(null)
     setConfirmError(null)
     setPreviewIsStale(false)
+    setTrip(null)
     setResult(null)
     setPhase('input')
+  }
+
+  function discardMemoPreview() {
+    setDrafts([])
+    setWarnings([])
+    setTrip(null)
+    setConfirmError(null)
+    setPreviewIsStale(false)
+    setPhase('input')
+    document.getElementById('observation-note')?.focus()
+  }
+
+  function clearMemoIfEmpty(nextText: string, photoCount: number) {
+    if (!memoDate || nextText || photoCount) return
+    setMemoStorageFailed(!clearQuickMemoDraft())
+    setMemoDate(null)
+    discardMemoPreview()
   }
 
   return (
@@ -305,6 +377,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
             onChange={(value) => {
               setText(value)
               markSourceChanged()
+              clearMemoIfEmpty(value, photos.length)
             }}
             value={text}
           />
@@ -316,6 +389,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
             onRemove={removePhoto}
             onRetry={retryPhoto}
             photos={photos}
+            tripAttachments={memoDate !== null}
           />
 
           {parseError && (
@@ -330,9 +404,12 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
               <span>请重新整理后再确认写入，照片无需重新上传。</span>
             </div>
           )}
+          {memoStorageFailed && (
+            <p className="warning-box" role="status">浏览器无法更新备忘恢复副本。原文仍在当前页面。</p>
+          )}
 
-          {phase !== 'result' && (
-            <button className="button button--primary" disabled={!canParse} onClick={parseInput} type="button">
+          {phase !== 'result' && !memoDate && (
+            <button className="button button--primary" disabled={!canParse} onClick={() => void parseInput()} type="button">
               {queryLimit !== null
                 ? recentQuery?.status === 'loading' ? '正在查询…' : '查询最近记录'
                 : phase === 'parsing'
@@ -341,6 +418,17 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
                   ? '重新整理观察笔记'
                   : '整理观察笔记'}
               {phase !== 'parsing' && <span aria-hidden="true">→</span>}
+            </button>
+          )}
+          {phase !== 'result' && queryLimit === null && (text.trim() || memoDate) && (
+            <button
+              className={`button button--${memoDate ? 'primary' : 'secondary'}`}
+              disabled={!canParse || !text.trim()}
+              onClick={() => void parseInput(true)}
+              type="button"
+            >
+              {phase === 'parsing' && memoDate ? '正在整理快速备忘…'
+                : memoDate ? '重新整理快速备忘' : '整理快速备忘'}
             </button>
           )}
         </section>
@@ -379,6 +467,23 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
             <WriteResultPanel drafts={drafts} onReset={resetWorkspace} result={result} />
           ) : drafts.length > 0 || (phase === 'preview' && warnings.length > 0) ? (
             <div className="preview-content">
+              {trip && (
+                <div className="trip-summary">
+                  <strong>本次出行</strong>
+                  <span>
+                    {trip.obs_date ?? '日期待补'} · {trip.place ?? '地点待补'} · {trip.time_of_day ?? '时段待补'}
+                    {' · '}{trip.timezone} · {mediaIds.length} 张出行附件
+                  </span>
+                  <button
+                    className="button button--secondary"
+                    disabled={inputLocked}
+                    onClick={discardMemoPreview}
+                    type="button"
+                  >
+                    撤销整理
+                  </button>
+                </div>
+              )}
               {warnings.length > 0 && (
                 <div className="warning-list" role="status">
                   <strong>整理提示</strong>
@@ -404,6 +509,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
                     key={draft.client_draft_id}
                     onChange={updateDraft}
                     photos={photos}
+                    tripAttachments={memoDate !== null}
                   />
                 ))}
               </div>
@@ -422,8 +528,10 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
                   <div>
                     <strong>即将写入 {drafts.length} 条记录</strong>
                     <span>
-                      {assignedMedia.size} 张照片已归属
-                      {unassignedCount > 0 ? `，${unassignedCount} 张仅保留在本批次` : ''}
+                      {memoDate ? `${unassignedCount} 张出行附件` : (
+                        <>{assignedMedia.size} 张照片已归属
+                          {unassignedCount > 0 ? `，${unassignedCount} 张仅保留在本批次` : ''}</>
+                      )}
                     </span>
                   </div>
                   <div className="confirm-bar__actions">
@@ -451,8 +559,12 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
           ) : phase === 'parsing' ? (
             <div className="empty-state empty-state--busy" aria-live="polite">
               <span className="empty-state__mark" aria-hidden="true">✦</span>
-              <h3>正在拆分笔记与匹配照片</h3>
-              <p>图片较多时可能需要几十秒，请保持这个页面打开。</p>
+              {memoDate ? <h3>正在拆分快速备忘</h3> : (
+                <>
+                  <h3>正在拆分笔记与匹配照片</h3>
+                  <p>图片较多时可能需要几十秒，请保持这个页面打开。</p>
+                </>
+              )}
             </div>
           ) : (
             <div className="empty-state">

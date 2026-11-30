@@ -12,6 +12,7 @@ import type {
   ObservationUpdateRequest,
   ParseRequest,
   ParseResult,
+  QuickMemoParseResult,
   SpeciesSearchResponse,
   UUID,
 } from './types.ts'
@@ -91,7 +92,7 @@ export const apiClient = {
     return request('/api/media', { method: 'POST', body })
   },
 
-  parse(input: ParseRequest): Promise<ParseResult> {
+  parse(input: ParseRequest): Promise<ParseResult | QuickMemoParseResult> {
     return request('/api/parse', { method: 'POST', ...jsonBody(input) })
   },
 

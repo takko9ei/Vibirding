@@ -23,6 +23,8 @@ from pydantic import (
     model_validator,
 )
 
+QUICK_MEMO_PENDING_REVIEW = "quick_memo_pending_review"
+
 
 class ToolCall(BaseModel):
     """One tool request emitted by the model.
@@ -270,6 +272,25 @@ class ParseResult(BaseModel):
     job_status: Literal["completed"] = "completed"
 
 
+class QuickMemoTrip(BaseModel):
+    """The context shared by every observation in one memo."""
+
+    place: str | None = None
+    obs_date: date | None = None
+    time_of_day: str | None = None
+    timezone: Literal["Asia/Tokyo"] = "Asia/Tokyo"
+    reference_date: date
+
+
+class QuickMemoParseResult(ParseResult):
+    """One working memo, including the exact source when unparsed."""
+
+    memo_status: Literal["parsed", "unparsed"]
+    raw_text: str
+    trip: QuickMemoTrip
+    media_ids: list[UUID]
+
+
 class PhotoMetadataInput(BaseModel):
     """Metadata for a file already saved by the future media upload service."""
 
@@ -335,11 +356,28 @@ class ParseRequest(BaseModel):
 
     text: str
     media_ids: list[UUID]
+    mode: Literal["quick_memo"] | None = None
+    reference_date: date | None = None
+
+    @field_validator("reference_date", mode="before")
+    @classmethod
+    def reference_date_must_be_iso(cls, value: object) -> date | None:
+        if value is None or type(value) is date:
+            return value
+        if isinstance(value, str):
+            parsed = date.fromisoformat(value)
+            if parsed.isoformat() == value:
+                return parsed
+        raise ValueError("reference_date must use YYYY-MM-DD")
 
     @model_validator(mode="after")
     def require_content_and_unique_media(self) -> "ParseRequest":
         if not self.text.strip() and not self.media_ids:
             raise ValueError("text and media_ids cannot both be empty")
+        if self.mode == "quick_memo" and not self.text.strip():
+            raise ValueError("quick memo requires text")
+        if self.reference_date is not None and self.mode != "quick_memo":
+            raise ValueError("reference_date requires quick memo mode")
         if len(set(self.media_ids)) != len(self.media_ids):
             raise ValueError("media_ids must be unique within a request")
         return self

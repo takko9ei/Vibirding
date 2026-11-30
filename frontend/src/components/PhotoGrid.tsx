@@ -3,7 +3,8 @@ import type { DraftObservation, MediaUploadResponse } from '../api/types.ts'
 
 export interface LocalPhoto {
   localId: string
-  file: File
+  name: string
+  file: File | null
   previewUrl: string
   status: 'uploading' | 'success' | 'error'
   upload: MediaUploadResponse | null
@@ -19,6 +20,7 @@ interface PhotoGridProps {
   onRemove: (localId: string) => void
   onRetry: (localId: string) => void
   onAssignment: (mediaId: string, clientDraftId: string | null) => void
+  tripAttachments?: boolean
 }
 
 function assignmentFor(photo: LocalPhoto, drafts: DraftObservation[]): string {
@@ -29,6 +31,7 @@ function assignmentFor(photo: LocalPhoto, drafts: DraftObservation[]): string {
 
 export function PhotoGrid({
   photos,
+  tripAttachments = false,
   drafts,
   disabled,
   onFiles,
@@ -74,15 +77,16 @@ export function PhotoGrid({
         <ul className="photo-grid" aria-label="待提交照片">
           {photos.map((photo) => (
             <li className={`photo-tile photo-tile--${photo.status}`} key={photo.localId}>
-              <img alt={photo.file.name} src={photo.previewUrl} />
+              <img alt={photo.name} src={photo.previewUrl} />
               <div className="photo-tile__body">
-                <strong title={photo.file.name}>{photo.file.name}</strong>
+                <strong title={photo.name}>{photo.name}</strong>
                 <span className="status-label" aria-live="polite">
                   {photo.status === 'uploading' && '上传中…'}
                   {photo.status === 'success' && '已上传'}
                   {photo.status === 'error' && `失败：${photo.error}`}
                 </span>
-                {photo.status === 'success' && drafts.length > 0 && photo.upload && (
+                {photo.status === 'success' && tripAttachments && <span>出行附件</span>}
+                {!tripAttachments && photo.status === 'success' && drafts.length > 0 && photo.upload && (
                   <label>
                     <span>照片归属</span>
                     <select
