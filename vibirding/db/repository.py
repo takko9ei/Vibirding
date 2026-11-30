@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Sequence
 
 from sqlalchemy import Select, case, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
@@ -62,6 +62,32 @@ class ObservationRepository:
         if species_id is not None:
             statement = statement.where(member)
         return [(row, species, included) for row, species, included in self._session.execute(statement)]
+
+    def identity_backfill_rows(self, *, lock: bool) -> list[tuple[ObservationRow, SpeciesRow]]:
+        """Find pending identities with both a confirmation batch and a catalog entry."""
+        statement = (
+            select(ObservationRow, SpeciesRow)
+            .join(SpeciesRow, ObservationRow.species_id == SpeciesRow.id)
+            .where(ObservationRow.identity_status == "pending_review", ObservationRow.session_id.is_not(None))
+            .order_by(ObservationRow.id)
+        )
+        if lock:
+            statement = statement.with_for_update(of=ObservationRow)
+        return [(row, species) for row, species in self._session.execute(statement)]
+
+    def lock_many(self, observation_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, ObservationRow]:
+        rows = self._session.scalars(
+            select(ObservationRow).where(ObservationRow.id.in_(observation_ids))
+            .order_by(ObservationRow.id).with_for_update()
+        )
+        return {row.id: row for row in rows}
+
+    def confirm_identities(self, rows: Sequence[ObservationRow]) -> None:
+        """Stage identity changes and their version bumps on validated, locked rows."""
+        for row in rows:
+            row.identity_status = "confirmed"
+            row.version += 1
+        self._session.flush()
 
     def query(
         self,
@@ -132,11 +158,7 @@ class ObservationRepository:
         identity_status = "unmapped"
         unresolved_species_id = None
         if species_id is not None:
-            # Hold a key-share lock so the catalog entry survives the pending insert.
-            catalog_id = self._session.scalar(
-                select(SpeciesRow.id).where(SpeciesRow.id == species_id)
-                .with_for_update(read=True, key_share=True)
-            )
+            catalog_id = SpeciesRepository(self._session).lock_key(species_id)
             identity_status = "confirmed" if catalog_id is not None else "pending_review"
             if catalog_id is None:
                 unresolved_species_id, species_id = species_id, None
@@ -223,6 +245,13 @@ class SpeciesRepository:
     def get_by_id(self, species_id: uuid.UUID) -> SpeciesRow | None:
         """Read one taxonomy row by its stable internal UUID."""
         return self._session.get(SpeciesRow, species_id)
+
+    def lock_key(self, species_id: uuid.UUID) -> uuid.UUID | None:
+        """Keep the referenced catalog key available until the transaction ends."""
+        return self._session.scalar(
+            select(SpeciesRow.id).where(SpeciesRow.id == species_id)
+            .with_for_update(read=True, key_share=True)
+        )
 
     def search(self, query: str, limit: int) -> list[SpeciesRecord]:
         """Search public species names with deterministic relevance ordering."""

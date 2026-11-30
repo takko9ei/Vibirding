@@ -166,10 +166,28 @@ export interface LifeListSpecies {
   last_seen: LifeListObservation | null
 }
 
+export interface LifeListReviewTarget {
+  observation_id: UUID
+  version: number
+}
+
+export interface LifeListReviewGroup {
+  species_id: UUID | null
+  species_label: string
+  observation_count: number
+  observations: LifeListReviewTarget[]
+}
+
+export interface LifeListReviewRequest {
+  species_id: UUID
+  observations: LifeListReviewTarget[]
+}
+
 export interface LifeListResponse {
   species_count: number
   items: LifeListSpecies[]
   pending_review: LifeListObservation[]
+  pending_review_groups: LifeListReviewGroup[]
   unmapped: LifeListObservation[]
   unknown_dates: LifeListObservation[]
 }

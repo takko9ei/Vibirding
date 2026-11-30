@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { apiClient } from '../api/client.ts'
-import type { LifeListObservation, LifeListSpecies } from '../api/types.ts'
+import { ApiError, apiClient } from '../api/client.ts'
+import type { LifeListObservation, LifeListReviewGroup, LifeListSpecies } from '../api/types.ts'
 
 function useLifeListData<T>(load: (signal: AbortSignal) => Promise<T>) {
   const [result, setResult] = useState<T>()
@@ -24,6 +24,7 @@ function useLifeListData<T>(load: (signal: AbortSignal) => Promise<T>) {
     result, error,
     retry() {
       setError('')
+      setResult(undefined)
       setAttempt((previous) => previous + 1)
     },
   }
@@ -103,8 +104,32 @@ function LifeListOverview({ focusId, position, remember }: {
   remember: (speciesId: string) => void
 }) {
   const { result, error, retry } = useLifeListData(apiClient.getLifeList)
+  const [confirming, setConfirming] = useState(false)
+  const [reviewError, setReviewError] = useState('')
+  const [reviewStatus, setReviewStatus] = useState('')
   const entry = useRef<HTMLAnchorElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
+  const pendingById = new Map(result?.pending_review.map((row) => [row.observation_id, row]))
+
+  async function confirmGroup(group: LifeListReviewGroup) {
+    if (group.species_id === null || confirming) return
+    setConfirming(true)
+    setReviewError('')
+    setReviewStatus('')
+    try {
+      const { confirmed_count } = await apiClient.confirmLifeListReview({
+        species_id: group.species_id,
+        observations: group.observations,
+      })
+      setReviewStatus(confirmed_count === 0 ? '这组观测已确认。' : `已确认 ${confirmed_count} 条观测。`)
+      retry()
+    } catch (failure) {
+      setReviewError(failure instanceof Error ? failure.message : '确认失败，请稍后重试。')
+      if (failure instanceof ApiError && failure.status === 409) retry()
+    } finally {
+      setConfirming(false)
+    }
+  }
 
   useLayoutEffect(() => {
     if (!result || !focusId) return
@@ -126,6 +151,8 @@ function LifeListOverview({ focusId, position, remember }: {
           <p>每个已确认的规范物种计一次。首见和最近按观测日期计算。</p>
         </div>
       </header>
+      {reviewError && <p role="alert">{reviewError}</p>}
+      {reviewStatus && <p role="status">{reviewStatus}</p>}
       {!result ? <Loading error={error} retry={retry} /> : (
         <>
           <section className="panel" aria-labelledby="confirmed-species">
@@ -152,7 +179,28 @@ function LifeListOverview({ focusId, position, remember }: {
           <section className="panel" aria-labelledby="pending-review">
             <h2 id="pending-review">身份待复核 · {result.pending_review.length} 条</h2>
             <p>旧物种关联或提交的物种 ID 仍需核实。这些记录不计种，也不参与首见和最近。</p>
-            <Sightings observations={result.pending_review} />
+            {result.pending_review_groups.length === 0 ? <p className="muted">暂无记录。</p> : (
+              <ul className="life-list__review">
+                {result.pending_review_groups.map((group) => (
+                  <li key={group.observations[0].observation_id}>
+                    <div className="life-list__review-heading">
+                      <h3>{group.species_label} · {group.observation_count} 条</h3>
+                      {group.species_id ? (
+                        <button
+                          className="button button--secondary"
+                          type="button"
+                          aria-label={`确认整组 ${group.species_label}`}
+                          disabled={confirming}
+                          onClick={() => void confirmGroup(group)}
+                        >确认整组</button>
+                      ) : <span className="muted">需先在观测记录中关联名录物种</span>}
+                    </div>
+                    <Sightings observations={group.observations.flatMap(({ observation_id }) =>
+                      pendingById.get(observation_id) ?? [])} />
+                  </li>
+                ))}
+              </ul>
+            )}
           </section>
           <section className="panel" aria-labelledby="unmapped">
             <h2 id="unmapped">无法映射 · {result.unmapped.length} 条</h2>
