@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date
 from uuid import UUID
 
 from ..db.models import ObservationRow, PhotoRow, SessionRow
@@ -22,10 +21,8 @@ from ..schemas import (
     ObservationSummary,
     ObservationUpdateRequest,
 )
-
-
-class ObservationQueryError(ValueError):
-    """The requested management query has contradictory bounds."""
+from .media import media_url
+from .observation_query import ObservationCursor, ObservationListQuery
 
 
 class ObservationNotFoundError(LookupError):
@@ -48,27 +45,19 @@ class ObservationReadService:
 
     def list_observations(
         self,
-        *,
-        limit: int = 20,
-        place: str | None = None,
-        species: str | None = None,
-        date_from: date | None = None,
-        date_to: date | None = None,
+        query: ObservationListQuery,
     ) -> ObservationListResponse:
-        if not 1 <= limit <= 100:
-            raise ObservationQueryError("limit must be between 1 and 100")
-        if date_from is not None and date_to is not None and date_from > date_to:
-            raise ObservationQueryError("date_from must not be after date_to")
-
-        clean_place = self._optional_filter(place)
-        clean_species = self._optional_filter(species)
         with self._session_factory() as session:
             rows = ObservationRepository(session).list_recent(
-                limit=limit,
-                place=clean_place,
-                species=clean_species,
-                date_from=date_from.isoformat() if date_from else None,
-                date_to=date_to.isoformat() if date_to else None,
+                query.filters,
+                limit=query.page.limit + 1,
+                before_sequence_no=query.cursor.sequence_no if query.cursor else None,
+            )
+            has_more = len(rows) > query.page.limit
+            rows = rows[:query.page.limit]
+            next_cursor = (
+                ObservationCursor(rows[-1].sequence_no, query.filters.digest()).encode()
+                if has_more else None
             )
             photos = PhotoRepository(session).list_for_observations(
                 [row.id for row in rows]
@@ -78,7 +67,7 @@ class ObservationReadService:
                 self._to_summary(row, photos_by_observation.get(row.id, []))
                 for row in rows
             ]
-        return ObservationListResponse(items=items)
+        return ObservationListResponse(items=items, next_cursor=next_cursor, has_more=has_more)
 
     def get_observation(self, observation_id: UUID) -> ObservationDetail:
         with self._session_factory() as session:
@@ -91,13 +80,6 @@ class ObservationReadService:
             return _detail_for_row(session, row)
 
     @staticmethod
-    def _optional_filter(value: str | None) -> str | None:
-        if value is None:
-            return None
-        cleaned = value.strip()
-        return cleaned or None
-
-    @staticmethod
     def _group_photos(
         photos: list[PhotoRow],
     ) -> dict[UUID, list[PhotoRow]]:
@@ -107,9 +89,8 @@ class ObservationReadService:
                 grouped[photo.observation_id].append(photo)
         return grouped
 
-    @classmethod
+    @staticmethod
     def _to_summary(
-        cls,
         row: ObservationRow,
         photos: list[PhotoRow],
     ) -> ObservationSummary:
@@ -123,7 +104,7 @@ class ObservationReadService:
             obs_date=row.obs_date,
             time_of_day=row.time_of_day,
             photo_count=len(photos),
-            thumbnail_url=cls._photo_url(photos[0]) if photos else None,
+            thumbnail_url=media_url(photos[0].content_hash) if photos else None,
         )
 
     @classmethod
@@ -146,11 +127,11 @@ class ObservationReadService:
             session=cls._to_session(session_row) if session_row else None,
         )
 
-    @classmethod
-    def _to_photo(cls, row: PhotoRow) -> ObservationPhoto:
+    @staticmethod
+    def _to_photo(row: PhotoRow) -> ObservationPhoto:
         return ObservationPhoto(
             media_id=row.id,
-            url=cls._photo_url(row),
+            url=media_url(row.content_hash),
             original_filename=row.original_filename,
             mime_type=row.mime_type,
             size_bytes=row.size_bytes,
@@ -164,10 +145,6 @@ class ObservationReadService:
             raw_text=row.raw_text,
             status=row.status,
         )
-
-    @staticmethod
-    def _photo_url(row: PhotoRow) -> str:
-        return f"/media/{row.content_hash}.jpg"
 
 
 class ObservationEditService:
@@ -194,7 +171,7 @@ class ObservationEditService:
                 if row.version != request.version:
                     raise ObservationVersionConflictError("记录已更新，请刷新")
 
-                self._resolve_species_changes(session, changes)
+                self._resolve_species_changes(session, row, changes)
                 if "obs_date" in changes and changes["obs_date"] is not None:
                     changes["obs_date"] = changes["obs_date"].isoformat()
                 if "species_label" in changes:
@@ -205,15 +182,18 @@ class ObservationEditService:
                 return _detail_for_row(session, row)
 
     @staticmethod
-    def _resolve_species_changes(session, changes: dict) -> None:
+    def _resolve_species_changes(session, row: ObservationRow, changes: dict) -> None:
         label_sent = "species_label" in changes
         species_id_sent = "species_id" in changes
 
         if label_sent and not species_id_sent:
             changes["species_id"] = None
 
-        species_id = changes.get("species_id")
-        if not species_id_sent or species_id is None:
+        if "species_id" not in changes:
+            return
+        species_id = changes["species_id"]
+        if species_id is None:
+            changes.update(identity_status="unmapped", unresolved_species_id=None)
             return
 
         species_row = SpeciesRepository(session).get_by_id(species_id)
@@ -222,6 +202,8 @@ class ObservationEditService:
                 f"species not found: {species_id}"
             )
         changes["species_label"] = species_row.canonical_chinese_name
+        if species_id != row.species_id:
+            changes.update(identity_status="pending_review", unresolved_species_id=None)
 
 
 class ObservationDeleteService:

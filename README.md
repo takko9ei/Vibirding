@@ -80,10 +80,10 @@ flowchart TD
 <http://127.0.0.1:8000/> 记一笔，或直接打开 <http://127.0.0.1:8000/observations>
 管理记录。页面、构建资源、API 与媒体共用这个地址。后台启动可用 `docker compose up -d`。
 首次启动会等待 PostgreSQL 的 TCP 健康检查，再由 Uvicorn 在监听 HTTP 前运行
-`alembic upgrade head`（当前 `0004`）。空库会创建四张业务表；已有库只执行待应用的前向迁移。
+`alembic upgrade head`（当前 `0005`）。空库会创建四张业务表；已有库只执行待应用的前向迁移。
 `docker compose restart` 保留数据库和媒体卷，普通停机可用 `docker compose down`。
 数据库卷 `vibirding_postgres_data` 和媒体卷 `vibirding_media_data` 保存业务数据。
-镜像内的媒体路径固定为 `/app/media`，沿用现有数据库绝对路径的语义。
+Compose 将媒体卷挂载到 `/app/media`。新照片只记录相对媒体根的哈希文件名。
 
 变量由调用 shell 或 Git 忽略的根目录 `.env` 注入。Compose 只传递应用需要的变量。
 
@@ -117,6 +117,104 @@ python -m uvicorn vibirding.api.deployment:create_service_app --factory --host 1
 离线整理与确认、停库及重启。`docker build` 和 `docker compose up` 的真实容器验证待在有
 Docker 的主机上补做。
 
+### 查找 Web 故障（B3）
+
+| 类别 | 页面或 API 的表现 | 恢复操作 |
+| --- | --- | --- |
+| Web | 已打开的页面提示无法连接 Web 服务。网关可能返回 502，应用内故障返回 500 `web/failed`。 | 检查页面连接和服务进程，查看 `/healthz`，服务恢复后重试。 |
+| DB | 页面提示数据库暂时无法访问。业务 API 与就绪探针返回 503 `db_unavailable`。 | 稍后重试，持续失败时检查 PostgreSQL 和 `/readyz`。遇到 `migration_failed` 或 `migration_not_at_head` 时检查迁移和构建版本。 |
+| 模型 | 整理返回 502 `model/failed`，提示模型配置、请求失败或返回格式无效。 | 先重试整理。配置或格式问题持续时检查模型服务。已上传照片可以继续用于整理，纯照片整理不依赖 DeepSeek。 |
+| 识别 | 预览仍返回 200，整理提示标出识别失败的照片。没有草稿时页面也会显示。 | 检查照片或稍后重新整理，也可以补充文字说明物种。其他草稿仍可确认。 |
+
+从页面错误提示复制「请求 ID」，或在浏览器开发者工具的 Network 面板里查看该次请求响应头
+`X-Request-ID`。用 `docker compose logs app | grep -F "request_id=<ID>"` 查找关联日志，
+本地运行则在 Uvicorn 输出中查找。整理请求可对应 `parse`、模型及识别阶段，确认对应 `confirm`。
+连接中断时页面仍显示发出的 ID。若没有对应应用日志，检查网关和启动状态。每次 HTTP
+请求使用各自的 ID，页面重试确认会复用同一批次令牌。
+
+应用日志使用固定阶段、类别、状态、耗时、HTTP 状态和关联 ID。需要代理时仅透传 ID 和记录这些字段，
+关闭含请求路径、查询串或正文的访问日志与调试日志。Vite 原生 `DEBUG=vite:proxy` 会记录 URL，
+仅用于合成数据调试。CLI 原文回显与 agent trace 已登记为
+独立后续工作。B4 的备份清单留在受保护备份包内。
+
+B3 用 Node 24.22.1、npm 10.9.4、Python 3.12.3、真实 Uvicorn、Vite、Chromium 及
+从缓存 Debian 包解包的 PostgreSQL 16.15 在本机等价验收。构建前端后，用解包安装目录下的
+`initdb` 和 `pg_ctl` 运行下列脚本。它会启动并清理一次性 loopback 数据库、媒体目录和 Web
+进程，保留故障输出供审查。沿用系统 PostgreSQL 二进制时可直接指向对应的 `bin` 目录。
+脚本另需 Python Playwright、Chromium 和 Pillow。
+
+```bash
+LD_LIBRARY_PATH="$pg_root/usr/lib/x86_64-linux-gnu" .venv/bin/python scripts/check_v3_b3_diagnostics.py \
+  --pg-bin "$pg_root/usr/lib/postgresql/16/bin" --output-dir /var/tmp/vibirding-b3-diagnostics
+```
+
+脚本使用合成输入与 provider 桩。当前主机无 Docker，真实容器构建、`docker compose up`
+和部署网关仍待目标环境验证。
+
+### 手动整包备份与换机恢复（B4）
+
+备份包含数据库、笔记原文、登记照片的原始字节和关联。包外只有加密文件。命令使用
+`DATABASE_URL` 和 `VIBIRDING_MEDIA_DIR`，媒体根未配置时使用仓库的 `media/`。
+在源码环境中把 PostgreSQL 16 的 `pg_dump`、`pg_restore` 和 GnuPG 的 `gpg`、`gpgconf`
+加入 `PATH`。运行命令时还需要一个可隐藏输入的交互终端。
+以下两条命令分别在源环境和目标环境中执行。
+
+```bash
+.venv/bin/python scripts/backup.py export /path/to/backup/vibirding.tar.gpg
+.venv/bin/python scripts/backup.py restore /path/to/backup/vibirding.tar.gpg
+```
+
+导出可在 Web 运行时执行。它持有媒体维护锁，等待正在提交的上传，期间新的上传发布和清理会等待。
+数据库清单和 dump 读取同一快照。请暂停数据库迁移，以及任何直接修改媒体目录的操作。
+将输出放在媒体根以外有写权限的目录。已有同名文件会保留。
+导出目录与目标媒体卷需支持硬链接和目录同步，以发布完整文件。
+
+恢复请在换机或隔离环境使用一套新的、尚未执行迁移的空 PostgreSQL 16 数据库与空媒体根。
+使用目标数据库所有者执行恢复。该角色需要 `CREATEDB` 权限和对同实例 `postgres` 数据库的
+连接权限，以建立并清理验证库。
+运行前停用目标 Web、CLI 写入、清理及其他操作该库和媒体卷的进程。用运行 Web 服务的系统账号
+执行恢复，以便服务读取恢复出的原件。媒体根的父目录须已存在。
+使用可信来源、与当前 Alembic head 兼容的包。恢复完成后启动指向目标库和新媒体根的服务，
+通过 `/readyz`、观测详情和原图核对结果。换根时保留旧照片行，系统先查新根下以哈希命名的原件，
+找不到时才尝试核验历史绝对路径。
+
+Compose 运行方式如下。导出在源主机运行。恢复在新主机或独立 Compose 项目执行，先仅启动
+PostgreSQL 并使用未初始化的数据库和媒体卷。以下示例依赖重建后的 B4 镜像和一个已经存在的
+宿主机备份目录。该目录需授权容器 UID/GID `10001` 写入导出文件，并能读取待恢复的文件。
+
+```bash
+backup_dir=/absolute/path/to/private/backup-directory
+docker compose run --rm -v "$backup_dir:/backups" app \
+  python scripts/backup.py export /backups/vibirding.tar.gpg
+
+docker compose up -d --wait postgres
+docker compose run --rm --no-deps -v "$backup_dir:/backups:ro" app \
+  python scripts/backup.py restore /backups/vibirding.tar.gpg
+docker compose up -d app
+```
+
+导出输入两次口令，恢复输入一次。口令只在终端隐藏输入并经管道传给 GnuPG。将口令存到自己选用的
+密码管理器是一个保管办法。换机时从选定的保管处取回对应包的口令。**如果遗失口令，该包无法恢复。**
+GnuPG 提供标准 OpenPGP AES-256 对称加密和完整性校验。本地与镜像使用相同工具和包格式。
+操作期间用 `TMPDIR`（默认系统临时目录）下权限受限的目录存放明文和工作文件，需为 dump、
+原件及归档预留空间。恢复还需要 PostgreSQL 验证库及目标库的空间。
+
+口令错误、缺件、哈希不符、版本不符或目标已有业务数据时，命令退出非零。先核对口令、包来源、
+版本及目标设置，再重试；损坏包应换用另一份经验证的副本。目标恢复事务明确失败时，命令回收本次
+新发布的原件。若进程中断，保持目标停用并核验数据库。目标仍为空时，可用同一包重试，匹配的
+已发布原件会复用。如果硬中断在媒体根遗留 `.restore-*` 临时文件，确认恢复进程已停且目标库为空后，
+移出这些临时文件再重试。提交结果无法确认时保留媒体，核对目标版本、表计数和原图后再启动服务。
+
+B4 的本机演练使用两个从缓存 Debian 包解出的 PostgreSQL 16.15 loopback 实例、GnuPG、合成笔记
+及 JPEG、真实 Uvicorn/Vite/Chromium 和离线识别桩。真实 provider 调用为 0。本机无 Docker，
+镜像构建、`docker compose up` 及上述容器命令待在有 Docker 的主机实跑。
+
+**恢复旧包到 D3。** 格式 1 的 `0004` 包须先用 B4 基线 `1821d36` 的
+`python scripts/backup.py restore <包路径>` 恢复到新的空数据库及媒体根。
+随后在 D3 源码目录将 `DATABASE_URL` 指向该恢复库，执行
+`python -m alembic upgrade head`，确认 revision 为 `0005` 后启动 D3。D3 导出的
+`0005` 包直接用 D3 的恢复命令。还原时保留原始展示标签、UUID、笔记和照片关联。
+
 ### 源码开发
 
 需要 Python 3.10+ 和本地 PostgreSQL。使用 Compose 时需要 Docker。启动 Web 前端还需要
@@ -137,7 +235,7 @@ python -m alembic upgrade head
 python scripts/import_ebird_taxonomy.py
 ```
 
-Compose 启动本地 PostgreSQL，Alembic 升级至 `0004`。名录导入命令使用 `EBIRD_API_KEY`
+Compose 启动本地 PostgreSQL，Alembic 升级至 `0005`。名录导入命令使用 `EBIRD_API_KEY`
 访问 eBird，并幂等更新 PostgreSQL。运行离线验收时由脚本加载名录样例，可跳过该导入。
 `python scripts/import_ebird_taxonomy.py --dry-run` 使用相同名录下载与校验，读取本地名录并报告
 预计新增、更新和跳过的数量，全程无数据库写入。
@@ -306,6 +404,21 @@ npm run build
 
 ---
 
+### 生涯清单（D3）
+
+从顶部导航进入「生涯清单」。已确认且仍能关联到本地 eBird 名录的规范物种 ID 各计一次。
+同种不同标签会归并；点物种名称查看全部计入该种的观测，点观测标签可打开原始记录。
+首见和最近按合法的 `YYYY-MM-DD` 观测日期计算。身份已确认的缺日期或日期无效记录仍计种，
+并可在「全部观测」找到。清单也会单独列出这些记录。
+
+「身份待复核」表示旧记录的名录关联还需核实，或确认时名录已找不到提交的物种 ID。
+「无法映射」表示记录没有可用的规范 ID。两组均不参与种数、首见或最近。升级时，旧记录有 ID
+保留为待复核，无 ID 为无法映射，历史标签保持原样。人工复核操作与回填规则留待后续批准。
+维护名录时，在导入记录中注明实际 eBird release 与来源。
+
+API 为 `GET /api/life-list` 与 `GET /api/life-list/{species_id}`。Web 钻取地址为
+`/life-list?species_id=<物种 UUID>`。
+
 ## 用法
 
 统一入口 `python -m vibirding "<文本>" [选项]`。**记录**还是**查询**由模型自己判断，不用记子命令：
@@ -390,7 +503,7 @@ docs/               # architecture.md（唯一事实来源）· STATUS.md（进�
 data/               # gitignore：运行时 JSONL trace（按需自动创建）
 Dockerfile          # B1 前端构建和 Python 运行镜像
 docker-compose.yml  # B1 应用和 PostgreSQL 全栈
-frontend/           # Vite + React + TypeScript 双页 Web 应用
+frontend/           # Vite + React + TypeScript Web 应用
 ```
 
 ---

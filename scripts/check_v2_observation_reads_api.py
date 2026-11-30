@@ -216,7 +216,12 @@ with TemporaryDirectory(prefix="vibirding-observation-reads-") as temp_dir:
             listed = client.get("/api/observations")
             listed_payload = listed.json()
             check("默认列表返回 200", listed.status_code == 200, listed.text)
-            check("列表使用 items 信封", set(listed_payload) == {"items"})
+            check(
+                "列表使用分页信封且最后一页没有后续",
+                set(listed_payload) == {"items", "next_cursor", "has_more"}
+                and listed_payload["next_cursor"] is None
+                and listed_payload["has_more"] is False,
+            )
             items = listed_payload["items"]
             check("默认列表返回全部五条 fixture", len(items) == 5)
             check(
@@ -262,9 +267,12 @@ with TemporaryDirectory(prefix="vibirding-observation-reads-") as temp_dir:
 
             limited = client.get("/api/observations", params={"limit": 2})
             check(
-                "limit 截取最新两条",
+                "limit 截取最新两条并提供后续游标",
                 [item["observation_id"] for item in limited.json()["items"]]
-                == [str(legacy_id), observation_d],
+                == [str(legacy_id), observation_d]
+                and limited.json()["has_more"] is True
+                and isinstance(limited.json()["next_cursor"], str)
+                and bool(limited.json()["next_cursor"]),
             )
 
             place_filtered = client.get(
@@ -327,7 +335,10 @@ with TemporaryDirectory(prefix="vibirding-observation-reads-") as temp_dir:
                 "/api/observations",
                 params={"species": "不存在的鸟"},
             )
-            check("无匹配返回空 items", empty.json() == {"items": []})
+            check(
+                "无匹配返回空页",
+                empty.json() == {"items": [], "next_cursor": None, "has_more": False},
+            )
 
             detail = client.get(f"/api/observations/{observation_a}")
             detail_payload = detail.json()
@@ -393,7 +404,12 @@ with TemporaryDirectory(prefix="vibirding-observation-reads-") as temp_dir:
             missing_id = str(uuid4())
             missing = client.get(f"/api/observations/{missing_id}")
             check("未知 observation 返回 404", missing.status_code == 404)
-            check("404 包含查询 ID", missing_id in missing.json()["detail"])
+            check(
+                "404 指引刷新列表且不回显查询 ID",
+                "刷新列表" in missing.json()["detail"]
+                and missing_id not in missing.text
+                and missing.json()["category"] == "web",
+            )
 
             invalid_cases = [
                 ("limit=0 返回 422", {"limit": 0}),

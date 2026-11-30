@@ -427,6 +427,74 @@ class ObservationSummary(BaseModel):
     thumbnail_url: str | None = None
 
 
+class LifeListObservation(BaseModel):
+    """Observation reference with independent identity and date classifications."""
+
+    observation_id: UUID
+    species_id: UUID | None
+    species_label: str | None
+    place: str | None
+    obs_date: str | None
+    timestamp: datetime
+    identity_status: Literal["confirmed", "pending_review", "unmapped"]
+    unresolved_species_id: UUID | None
+    date_issue: Literal["missing", "invalid"] | None
+
+
+class LifeListSpecies(BaseModel):
+    species_id: UUID
+    canonical_chinese_name: str
+    scientific_name: str | None
+    observation_count: int
+    first_seen: LifeListObservation | None
+    last_seen: LifeListObservation | None
+
+
+class LifeListReviewTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    observation_id: UUID
+    version: int = Field(ge=1, strict=True)
+
+
+class LifeListReviewGroup(BaseModel):
+    species_id: UUID | None
+    species_label: str
+    observation_count: int
+    observations: list[LifeListReviewTarget]
+
+
+class LifeListReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    species_id: UUID
+    observations: list[LifeListReviewTarget] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def require_unique_observations(self) -> "LifeListReviewRequest":
+        if len({target.observation_id for target in self.observations}) != len(self.observations):
+            raise ValueError("observation IDs must be unique")
+        return self
+
+
+class LifeListReviewResult(BaseModel):
+    confirmed_count: int
+
+
+class LifeListResponse(BaseModel):
+    species_count: int
+    items: list[LifeListSpecies]
+    pending_review: list[LifeListObservation]
+    pending_review_groups: list[LifeListReviewGroup]
+    unmapped: list[LifeListObservation]
+    unknown_dates: list[LifeListObservation]
+
+
+class LifeListSpeciesResponse(BaseModel):
+    species: LifeListSpecies
+    observations: list[LifeListObservation]
+
+
 class ObservationPhoto(BaseModel):
     """Safe public metadata for one photo linked to an observation."""
 
@@ -464,11 +532,13 @@ class ObservationDetail(ObservationSummary):
 
 
 class ObservationListResponse(BaseModel):
-    """Extensible envelope for the current bounded observation list."""
+    """One observation page and its continuation metadata."""
 
     model_config = ConfigDict(extra="forbid")
 
     items: list[ObservationSummary]
+    next_cursor: str | None = None
+    has_more: bool = False
 
 
 class ObservationUpdateRequest(BaseModel):

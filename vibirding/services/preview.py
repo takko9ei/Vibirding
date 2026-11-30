@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+from typing import Protocol
 from uuid import UUID
 
 from ..db.repository import PhotoRepository
 from ..db.session import SessionFactory
-from ..schemas import ParseResult, PhotoInput
+from ..schemas import DraftObservation, ParseResult, PhotoIdentification, PhotoInput
 from .assembly import ParseAssemblyService
-from .parse import PhotoPreprocessService, TextSplitService
+from .media import MediaPaths
+from .parse import PhotoPreprocessService
+
+
+class _SplitsText(Protocol):
+    def split(self, text: str) -> list[DraftObservation]: ...
 
 
 class ParsePreviewError(ValueError):
@@ -30,14 +36,17 @@ class ParsePreviewService:
     def __init__(
         self,
         session_factory: SessionFactory,
-        text_splitter: TextSplitService,
+        text_splitter: _SplitsText,
         photo_preprocessor: PhotoPreprocessService,
         assembly: ParseAssemblyService,
+        *,
+        media_paths: MediaPaths,
     ) -> None:
         self._session_factory = session_factory
         self._text_splitter = text_splitter
         self._photo_preprocessor = photo_preprocessor
         self._assembly = assembly
+        self._media_paths = media_paths
 
     def parse(self, text: str, media_ids: list[UUID]) -> ParseResult:
         """Build a preview while preserving media order and database state."""
@@ -49,7 +58,15 @@ class ParsePreviewService:
 
         photo_inputs = self._load_photo_inputs(media_ids)
         drafts = self._text_splitter.split(clean_text) if clean_text else []
-        identifications = self._photo_preprocessor.preprocess(photo_inputs)
+        recognized = {
+            result.photo_id: result for result in self._photo_preprocessor.preprocess(photo_inputs)
+        }
+        identifications = [
+            recognized[media_id] if media_id in recognized else PhotoIdentification(
+                photo_id=media_id, status="failed", warning="媒体文件不存在。",
+            )
+            for media_id in media_ids
+        ]
         return self._assembly.assemble(drafts, identifications)
 
     def _load_photo_inputs(self, media_ids: list[UUID]) -> list[PhotoInput]:
@@ -60,10 +77,10 @@ class ParsePreviewService:
             missing = [media_id for media_id in media_ids if media_id not in rows_by_id]
             if missing:
                 raise ParseMediaNotFoundError(missing)
-            return [
-                PhotoInput(
-                    photo_id=media_id,
-                    image_path=rows_by_id[media_id].storage_path,
-                )
-                for media_id in media_ids
-            ]
+            inputs = []
+            for media_id in media_ids:
+                row = rows_by_id[media_id]
+                path = self._media_paths.locate(row.content_hash, row.storage_path, row.size_bytes)
+                if path is not None:
+                    inputs.append(PhotoInput(photo_id=media_id, image_path=str(path)))
+            return inputs

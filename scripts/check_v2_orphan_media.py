@@ -75,7 +75,8 @@ def main():
                     BytesIO(b"\xff\xd8\xfffixture"), "stored.jpg", "image/jpeg",
                 )
             check(publish_mock.call_count == 1, "上传发布文件时持有与清理互斥的事务锁")
-            reference = Path(photo.storage_path)
+            reference = root / photo.storage_path
+            assert photo.storage_path == f"{photo.content_hash}.jpg"
             protected = root / (("2" * 64) + ".jpg")
             protected.write_bytes(b"hash reference")
             with factory.begin() as session:

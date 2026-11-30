@@ -36,6 +36,7 @@ from vibirding.services.parse import (  # noqa: E402
     PhotoPreprocessService,
     TextSplitService,
 )
+from vibirding.services.media import MediaPaths  # noqa: E402
 from vibirding.services.preview import ParsePreviewService  # noqa: E402
 from vibirding.services.taxonomy import TaxonomyService  # noqa: E402
 
@@ -86,6 +87,7 @@ def build_preview_service(
     session_factory,
     llm: MockClient,
     bird_identifier: FakeBirdIdentifier,
+    media_dir: Path,
 ) -> ParsePreviewService:
     taxonomy = TaxonomyService(session_factory)
     return ParsePreviewService(
@@ -93,6 +95,7 @@ def build_preview_service(
         text_splitter=TextSplitService(llm),
         photo_preprocessor=PhotoPreprocessService(bird_identifier),
         assembly=ParseAssemblyService(DryRunMatchingService(taxonomy)),
+        media_paths=MediaPaths(media_dir),
     )
 
 
@@ -190,6 +193,7 @@ with TemporaryDirectory(prefix="vibirding-parse-api-") as temp_dir:
             session_factory,
             llm,
             bird_identifier,
+            media_dir,
         )
         app = create_app(
             session_factory=session_factory,
@@ -344,7 +348,12 @@ with TemporaryDirectory(prefix="vibirding-parse-api-") as temp_dir:
                 json={"text": "不应调用模型", "media_ids": [unknown_id]},
             )
             check("未知媒体返回 404", unknown.status_code == 404, unknown.text)
-            check("404 明确列出未知媒体", unknown_id in unknown.json()["detail"])
+            check(
+                "404 指引重新上传且不回显媒体 ID",
+                "重新上传" in unknown.json()["detail"]
+                and unknown_id not in unknown.text
+                and unknown.json()["category"] == "web",
+            )
             check(
                 "未知媒体在任何外部调用前拒绝",
                 (llm._i, len(bird_identifier.seen_paths)) == external_counts,
@@ -399,6 +408,7 @@ with TemporaryDirectory(prefix="vibirding-parse-api-") as temp_dir:
                     jpeg_failed: failed_result,
                 }
             ),
+            media_dir,
         )
         invalid_model_app = create_app(
             session_factory=session_factory,

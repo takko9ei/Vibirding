@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, apiClient, type ApiClient } from '../api/client.ts'
+import { createUuid } from '../api/requestId.ts'
 import type { BatchWriteResult, DraftObservation, ObservationCreateRequest, ObservationSummary, ParseResult } from '../api/types.ts'
 import { DraftCard } from '../components/DraftCard.tsx'
 import { NoteEditor } from '../components/NoteEditor.tsx'
@@ -41,16 +42,6 @@ function validatePhoto(file: File): string | null {
 
 function localId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
-}
-
-function confirmationToken(): string {
-  if (crypto.randomUUID) return crypto.randomUUID()
-  // randomUUID is unavailable on non-local HTTP origins, but getRandomValues is available.
-  const bytes = crypto.getRandomValues(new Uint8Array(16))
-  bytes[6] = (bytes[6] & 0x0f) | 0x40
-  bytes[8] = (bytes[8] & 0x3f) | 0x80
-  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
-  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
 }
 
 function uniqueSuccessfulMedia(photos: LocalPhoto[]): string[] {
@@ -243,7 +234,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
       media_ids: mediaIds,
       observations: drafts,
       confirmed: true,
-      client_token: confirmationToken(),
+      client_token: createUuid(),
     }
     setPendingConfirmation(request)
     setPhase('confirming')
@@ -258,7 +249,8 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
         setPendingConfirmation(null)
         setConfirmError(errorMessage(error))
       } else {
-        setConfirmError('这批记录可能已提交。请在本页重试确认写入，系统会核对同一批次。')
+        const retry = '这批记录可能已提交。请在本页重试确认写入，系统会核对同一批次。'
+        setConfirmError(error instanceof ApiError ? `${error.message} ${retry}` : retry)
       }
       setPhase('preview')
     }
@@ -385,14 +377,19 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
             </div>
           ) : phase === 'result' && result ? (
             <WriteResultPanel drafts={drafts} onReset={resetWorkspace} result={result} />
-          ) : drafts.length > 0 ? (
+          ) : drafts.length > 0 || (phase === 'preview' && warnings.length > 0) ? (
             <div className="preview-content">
               {warnings.length > 0 && (
                 <div className="warning-list" role="status">
                   <strong>整理提示</strong>
                   <ul>
                     {warnings.map((warning, index) => (
-                      <li key={`${index}-${warning}`}>{warning}</li>
+                      <li key={`${index}-${warning}`}>
+                        {warning.replace(/^照片 ([0-9a-f-]{36})：/u, (prefix, id: string) => {
+                          const photoIndex = mediaIds.indexOf(id)
+                          return photoIndex < 0 ? prefix : `第 ${photoIndex + 1} 张照片：`
+                        })}
+                      </li>
                     ))}
                   </ul>
                 </div>
@@ -418,34 +415,38 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
                 </div>
               )}
 
-              <div className="confirm-bar">
-                <div>
-                  <strong>即将写入 {drafts.length} 条记录</strong>
-                  <span>
-                    {assignedMedia.size} 张照片已归属
-                    {unassignedCount > 0 ? `，${unassignedCount} 张仅保留在本批次` : ''}
-                  </span>
+              {drafts.length === 0 ? (
+                <p>本次没有生成可确认的草稿。可补充文字描述后重新整理。</p>
+              ) : (
+                <div className="confirm-bar">
+                  <div>
+                    <strong>即将写入 {drafts.length} 条记录</strong>
+                    <span>
+                      {assignedMedia.size} 张照片已归属
+                      {unassignedCount > 0 ? `，${unassignedCount} 张仅保留在本批次` : ''}
+                    </span>
+                  </div>
+                  <div className="confirm-bar__actions">
+                    <button
+                      className="button button--secondary"
+                      disabled={inputLocked}
+                      onClick={() => document.getElementById('observation-note')?.focus()}
+                      type="button"
+                    >
+                      继续修改
+                    </button>
+                    <button
+                      className="button button--primary"
+                      disabled={!canConfirm}
+                      onClick={confirmWrite}
+                      type="button"
+                    >
+                      {phase === 'confirming' ? '正在写入…' :
+                        pendingConfirmation ? '重试确认写入' : `确认写入 ${drafts.length} 条`}
+                    </button>
+                  </div>
                 </div>
-                <div className="confirm-bar__actions">
-                  <button
-                    className="button button--secondary"
-                    disabled={inputLocked}
-                    onClick={() => document.getElementById('observation-note')?.focus()}
-                    type="button"
-                  >
-                    继续修改
-                  </button>
-                  <button
-                    className="button button--primary"
-                    disabled={!canConfirm}
-                    onClick={confirmWrite}
-                    type="button"
-                  >
-                    {phase === 'confirming' ? '正在写入…' :
-                      pendingConfirmation ? '重试确认写入' : `确认写入 ${drafts.length} 条`}
-                  </button>
-                </div>
-              </div>
+              )}
             </div>
           ) : phase === 'parsing' ? (
             <div className="empty-state empty-state--busy" aria-live="polite">

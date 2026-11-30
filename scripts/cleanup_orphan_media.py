@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 from vibirding import config  # noqa: E402
 from vibirding.db.models import PhotoRow  # noqa: E402
 from vibirding.db.session import build_session_factory  # noqa: E402
-from vibirding.services.media import MEDIA_MAINTENANCE_LOCK_ID  # noqa: E402
+from vibirding.services.media import MEDIA_MAINTENANCE_LOCK_ID, MediaPaths  # noqa: E402
 
 MIN_FILE_AGE_SECONDS = 24 * 60 * 60
 
@@ -76,7 +76,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="查找超过 24 小时且无数据库引用的本地媒体")
     parser.add_argument("--apply", action="store_true", help="删除匹配文件，默认只报告")
     args = parser.parse_args()
-    root = config.MEDIA_DIR.absolute()
+    root = config.load_media_dir().absolute()
     try:
         root_stat = root.lstat()
     except FileNotFoundError:
@@ -92,10 +92,10 @@ def main() -> int:
     with build_session_factory().begin() as session:
         if args.apply:
             session.execute(select(func.pg_advisory_xact_lock(MEDIA_MAINTENANCE_LOCK_ID)))
+        paths = MediaPaths(root)
         references: set[Path] = set()
         for storage_path, content_hash in session.execute(select(PhotoRow.storage_path, PhotoRow.content_hash)):
-            references.add(Path(os.path.abspath(storage_path)))
-            references.add(root / f"{content_hash}.jpg")
+            references.update(Path(os.path.abspath(path)) for path in paths.references(content_hash, storage_path))
         count = _scan(root, references, apply=args.apply)
     print(f"{'实际删除' if args.apply else '预演候选'} {count} 个文件。")
     return 0

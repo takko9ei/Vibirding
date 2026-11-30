@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Sequence
 
 from sqlalchemy import Select, case, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
@@ -18,6 +18,7 @@ from ..schemas import (
     SpeciesCatalogEntry,
     SpeciesRecord,
 )
+from ..services.observation_query import ObservationFilters
 from .models import ObservationRow, PhotoRow, SessionRow, SpeciesRow
 
 
@@ -47,59 +48,67 @@ class ObservationRepository:
         )
         self._session.flush()
 
+    def life_list_rows(
+        self, species_id: uuid.UUID | None = None,
+    ) -> list[tuple[ObservationRow, SpeciesRow | None, bool]]:
+        """Read membership and catalog names in the same database snapshot."""
+        member = (ObservationRow.identity_status == "confirmed") & SpeciesRow.id.is_not(None)
+        statement = (
+            select(ObservationRow, SpeciesRow, member)
+            .outerjoin(SpeciesRow, ObservationRow.species_id == SpeciesRow.id)
+            .where(*_observation_predicates(ObservationFilters(species_id=species_id)))
+            .order_by(ObservationRow.sequence_no.desc())
+        )
+        if species_id is not None:
+            statement = statement.where(member)
+        return [(row, species, included) for row, species, included in self._session.execute(statement)]
+
+    def identity_backfill_rows(self, *, lock: bool) -> list[tuple[ObservationRow, SpeciesRow]]:
+        """Find pending identities with both a confirmation batch and a catalog entry."""
+        statement = (
+            select(ObservationRow, SpeciesRow)
+            .join(SpeciesRow, ObservationRow.species_id == SpeciesRow.id)
+            .where(ObservationRow.identity_status == "pending_review", ObservationRow.session_id.is_not(None))
+            .order_by(ObservationRow.id)
+        )
+        if lock:
+            statement = statement.with_for_update(of=ObservationRow)
+        return [(row, species) for row, species in self._session.execute(statement)]
+
+    def lock_many(self, observation_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, ObservationRow]:
+        rows = self._session.scalars(
+            select(ObservationRow).where(ObservationRow.id.in_(observation_ids))
+            .order_by(ObservationRow.id).with_for_update()
+        )
+        return {row.id: row for row in rows}
+
+    def confirm_identities(self, rows: Sequence[ObservationRow]) -> None:
+        """Stage identity changes and their version bumps on validated, locked rows."""
+        for row in rows:
+            row.identity_status = "confirmed"
+            row.version += 1
+        self._session.flush()
+
     def query(
         self,
-        place: str | None = None,
-        species: str | None = None,
-        date_range: str | None = None,
+        filters: ObservationFilters,
     ) -> list[Observation]:
         """Return matching observations in stable insertion order."""
-        statement: Select[tuple[ObservationRow]] = select(ObservationRow)
-        if place is not None:
-            statement = statement.where(
-                ObservationRow.place.is_not(None),
-                ObservationRow.place.contains(place, autoescape=True),
-            )
-        if species is not None:
-            statement = statement.where(
-                ObservationRow.species.is_not(None),
-                ObservationRow.species.contains(species, autoescape=True),
-            )
-        statement = _apply_date_range(statement, date_range)
+        statement = _observation_statement(filters)
         rows = self._session.scalars(statement.order_by(ObservationRow.sequence_no)).all()
         return [_to_observation(row) for row in rows]
 
     def list_recent(
         self,
+        filters: ObservationFilters,
         *,
         limit: int,
-        place: str | None = None,
-        species: str | None = None,
-        date_from: str | None = None,
-        date_to: str | None = None,
+        before_sequence_no: int | None = None,
     ) -> list[ObservationRow]:
         """Return the bounded management list without changing legacy order."""
-        statement: Select[tuple[ObservationRow]] = select(ObservationRow)
-        if place is not None:
-            statement = statement.where(
-                ObservationRow.place.is_not(None),
-                ObservationRow.place.contains(place, autoescape=True),
-            )
-        if species is not None:
-            statement = statement.where(
-                ObservationRow.species.is_not(None),
-                ObservationRow.species.contains(species, autoescape=True),
-            )
-        if date_from is not None:
-            statement = statement.where(
-                ObservationRow.obs_date.is_not(None),
-                ObservationRow.obs_date >= date_from,
-            )
-        if date_to is not None:
-            statement = statement.where(
-                ObservationRow.obs_date.is_not(None),
-                ObservationRow.obs_date <= date_to,
-            )
+        statement = _observation_statement(filters)
+        if before_sequence_no is not None:
+            statement = statement.where(ObservationRow.sequence_no < before_sequence_no)
         return list(
             self._session.scalars(
                 statement.order_by(ObservationRow.sequence_no.desc()).limit(limit)
@@ -145,6 +154,15 @@ class ObservationRepository:
         user_id: uuid.UUID | None,
     ) -> None:
         """Stage one confirmed v2 draft in the caller's transaction/savepoint."""
+        species_id = draft.species_id
+        identity_status = "unmapped"
+        unresolved_species_id = None
+        if species_id is not None:
+            catalog_id = SpeciesRepository(self._session).lock_key(species_id)
+            identity_status = "confirmed" if catalog_id is not None else "pending_review"
+            if catalog_id is None:
+                unresolved_species_id, species_id = species_id, None
+
         self._session.add(
             ObservationRow(
                 id=observation_id,
@@ -153,7 +171,9 @@ class ObservationRepository:
                 obs_date=draft.obs_date,
                 time_of_day=draft.time_of_day,
                 species=draft.species_label,
-                species_id=draft.species_id,
+                species_id=species_id,
+                identity_status=identity_status,
+                unresolved_species_id=unresolved_species_id,
                 session_id=session_id,
                 count=draft.count,
                 behavior=draft.behavior,
@@ -225,6 +245,13 @@ class SpeciesRepository:
     def get_by_id(self, species_id: uuid.UUID) -> SpeciesRow | None:
         """Read one taxonomy row by its stable internal UUID."""
         return self._session.get(SpeciesRow, species_id)
+
+    def lock_key(self, species_id: uuid.UUID) -> uuid.UUID | None:
+        """Keep the referenced catalog key available until the transaction ends."""
+        return self._session.scalar(
+            select(SpeciesRow.id).where(SpeciesRow.id == species_id)
+            .with_for_update(read=True, key_share=True)
+        )
 
     def search(self, query: str, limit: int) -> list[SpeciesRecord]:
         """Search public species names with deterministic relevance ordering."""
@@ -396,14 +423,13 @@ class PhotoRepository:
         if created is not None:
             return created, True
 
-        existing = self._session.scalar(
-            select(PhotoRow).where(
-                PhotoRow.content_hash == metadata.content_hash
-            )
-        )
+        existing = self.get_by_hash(metadata.content_hash)
         if existing is None:
             raise RuntimeError("photo upsert did not return or find a row")
         return existing, False
+
+    def get_by_hash(self, content_hash: str) -> PhotoRow | None:
+        return self._session.scalar(select(PhotoRow).where(PhotoRow.content_hash == content_hash))
 
     def get_many(self, photo_ids: list[uuid.UUID]) -> dict[uuid.UUID, PhotoRow]:
         """Read existing photos by ID without locking or changing ownership."""
@@ -454,21 +480,32 @@ class PhotoRepository:
         self._session.flush()
 
 
-def _apply_date_range(
-    statement: Select[tuple[ObservationRow]],
-    date_range: str | None,
-) -> Select[tuple[ObservationRow]]:
-    """Apply the legacy `start..end` lexicographic date filter."""
-    if date_range is None or ".." not in date_range:
-        return statement
-    start, _, end = date_range.partition("..")
-    start, end = start.strip(), end.strip()
-    statement = statement.where(ObservationRow.obs_date.is_not(None))
-    if start:
-        statement = statement.where(ObservationRow.obs_date >= start)
-    if end:
-        statement = statement.where(ObservationRow.obs_date <= end)
-    return statement
+def _observation_statement(filters: ObservationFilters) -> Select[tuple[ObservationRow]]:
+    return select(ObservationRow).where(*_observation_predicates(filters))
+
+
+def _observation_predicates(filters: ObservationFilters):
+    predicates = []
+    if filters.place is not None:
+        predicates.extend((
+            ObservationRow.place.is_not(None),
+            ObservationRow.place.contains(filters.place, autoescape=True),
+        ))
+    if filters.species_label is not None:
+        predicates.extend((
+            ObservationRow.species.is_not(None),
+            ObservationRow.species.contains(filters.species_label, autoescape=True),
+        ))
+    if filters.species_id is not None:
+        predicates.append(ObservationRow.species_id == filters.species_id)
+    if filters.require_obs_date:
+        predicates.append(ObservationRow.obs_date.is_not(None))
+    # Bound comparisons already exclude NULL and keep legacy dates as text.
+    if filters.date_from is not None:
+        predicates.append(ObservationRow.obs_date >= filters.date_from)
+    if filters.date_to is not None:
+        predicates.append(ObservationRow.obs_date <= filters.date_to)
+    return predicates
 
 
 def _parse_timestamp(value: str) -> datetime:

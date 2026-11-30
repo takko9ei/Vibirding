@@ -107,14 +107,18 @@ export interface ObservationDetail extends ObservationSummary {
 
 export interface ObservationListResponse {
   items: ObservationSummary[]
+  next_cursor: string | null
+  has_more: boolean
 }
 
 export interface ObservationListQuery {
   limit?: number
   place?: string
   species?: string
+  species_id?: UUID
   date_from?: ISODate
   date_to?: ISODate
+  cursor?: string
 }
 
 export interface ObservationUpdateRequest {
@@ -140,4 +144,55 @@ export interface SpeciesSearchItem {
 
 export interface SpeciesSearchResponse {
   items: SpeciesSearchItem[]
+}
+export interface LifeListObservation {
+  observation_id: UUID
+  species_id: UUID | null
+  species_label: string | null
+  place: string | null
+  obs_date: string | null
+  timestamp: string
+  identity_status: 'confirmed' | 'pending_review' | 'unmapped'
+  unresolved_species_id: UUID | null
+  date_issue: 'missing' | 'invalid' | null
+}
+
+export interface LifeListSpecies {
+  species_id: UUID
+  canonical_chinese_name: string
+  scientific_name: string | null
+  observation_count: number
+  first_seen: LifeListObservation | null
+  last_seen: LifeListObservation | null
+}
+
+export interface LifeListReviewTarget {
+  observation_id: UUID
+  version: number
+}
+
+export interface LifeListReviewGroup {
+  species_id: UUID | null
+  species_label: string
+  observation_count: number
+  observations: LifeListReviewTarget[]
+}
+
+export interface LifeListReviewRequest {
+  species_id: UUID
+  observations: LifeListReviewTarget[]
+}
+
+export interface LifeListResponse {
+  species_count: number
+  items: LifeListSpecies[]
+  pending_review: LifeListObservation[]
+  pending_review_groups: LifeListReviewGroup[]
+  unmapped: LifeListObservation[]
+  unknown_dates: LifeListObservation[]
+}
+
+export interface LifeListSpeciesResponse {
+  species: LifeListSpecies
+  observations: LifeListObservation[]
 }

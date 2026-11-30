@@ -45,6 +45,7 @@ from vibirding.services.parse import (  # noqa: E402
     PhotoPreprocessService,
     TextSplitService,
 )
+from vibirding.services.media import MediaPaths  # noqa: E402
 from vibirding.services.preview import ParsePreviewService  # noqa: E402
 from vibirding.services.taxonomy import TaxonomyService  # noqa: E402
 
@@ -90,7 +91,7 @@ def check_write_retries(client, session_factory, draft):
     partial_request = {
         **request, "client_token": str(uuid4()),
         "observations": [request["observations"][0], {
-            **request["observations"][0], "client_draft_id": "invalid-species", "species_id": str(uuid4()),
+            **request["observations"][0], "client_draft_id": "outside-media", "photo_ids": [str(uuid4())],
         }],
     }
     partial = client.post(path, json=partial_request)
@@ -99,6 +100,7 @@ def check_write_retries(client, session_factory, draft):
           partial.status_code == partial_retry.status_code == 201
           and partial.json() == partial_retry.json()
           and len(partial.json()["created"]) == len(partial.json()["failed"]) == 1
+          and "之外" in partial.json()["failed"][0]["reason"]
           and business_counts(session_factory) == (before[0] + 4, before[1] + 4, before[2]))
     rollback_request = {**request, "client_token": str(uuid4())}
     rejected = client.post(path, json={**rollback_request, "media_ids": [str(uuid4())]})
@@ -269,6 +271,7 @@ with TemporaryDirectory(prefix="vibirding-api-acceptance-") as temp_dir:
             text_splitter=TextSplitService(llm),
             photo_preprocessor=PhotoPreprocessService(bird_identifier),
             assembly=ParseAssemblyService(DryRunMatchingService(taxonomy)),
+            media_paths=MediaPaths(temp_media_path),
         )
         app = create_app(
             session_factory=session_factory,
@@ -293,6 +296,9 @@ with TemporaryDirectory(prefix="vibirding-api-acceptance-") as temp_dir:
                     ("/api/observations/{observation_id}", "patch"),
                     ("/api/observations/{observation_id}", "delete"),
                     ("/api/species", "get"),
+                    ("/api/life-list", "get"),
+                    ("/api/life-list/{species_id}", "get"),
+                    ("/api/life-list/review/confirm", "post"),
                 }
                 actual_operations = {
                     (path, method)
@@ -300,13 +306,18 @@ with TemporaryDirectory(prefix="vibirding-api-acceptance-") as temp_dir:
                     for method in path_item
                     if method in {"get", "post", "patch", "delete"}
                 }
-                check("OpenAPI 恰好登记 3.1–3.7 八个方法/路径", actual_operations == expected_operations, str(actual_operations))
+                check("OpenAPI 恰好登记 3.1–3.7 和 D3 十一个方法/路径", actual_operations == expected_operations, str(actual_operations))
                 expected_schemas = {
                     "MediaUploadResponse",
                     "ParseRequest",
                     "ParseResult",
                     "ObservationCreateRequest",
                     "BatchWriteResult",
+                    "LifeListResponse",
+                    "LifeListSpeciesResponse",
+                    "LifeListReviewGroup",
+                    "LifeListReviewRequest",
+                    "LifeListReviewResult",
                     "ObservationListResponse",
                     "ObservationDetail",
                     "ObservationUpdateRequest",

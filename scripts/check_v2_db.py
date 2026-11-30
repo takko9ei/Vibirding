@@ -12,6 +12,7 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -29,6 +30,7 @@ EXPECTED_COLUMNS = {
     "id", "sequence_no", "timestamp", "place", "obs_date", "time_of_day",
     "species", "count", "behavior", "raw_note", "confidence", "source",
     "flags", "user_id", "species_id", "session_id", "version",
+    "identity_status", "unresolved_species_id",
 }
 EXPECTED_SPECIES_COLUMNS = {
     "id", "canonical_chinese_name", "scientific_name", "taxonomy_source",
@@ -48,6 +50,18 @@ def _schema_url(database_url: str, schema: str) -> str:
         {"options": f"-csearch_path={schema}"}
     )
     return url.render_as_string(hide_password=False)
+
+
+def legacy_snapshot(engine):
+    """Compare every pre-D3 field and association across revisions."""
+    with engine.connect() as connection:
+        return {
+            table: connection.scalars(text(
+                f"SELECT to_jsonb(row) - 'identity_status' - 'unresolved_species_id' "
+                f"FROM {table} AS row ORDER BY id"
+            )).all()
+            for table in ("observations", "species", "sessions", "photos")
+        }
 
 
 def main() -> int:
@@ -83,6 +97,26 @@ def main() -> int:
                 "INSERT INTO observations (id, timestamp, raw_note, source, session_id) "
                 "VALUES (:id, now(), '旧观测', 'user', :id)"
             ), {"id": fixture_id})
+        command.upgrade(alembic_config, "0004")
+        linked_id = uuid.uuid4()
+        with test_engine.begin() as connection:
+            parameters = {"id": linked_id, "session_id": fixture_id}
+            connection.execute(text(
+                "INSERT INTO species (id, canonical_chinese_name, taxonomy_source, taxonomy_key) "
+                "VALUES (:id, '规范名', 'ebird', 'synthetic-bird')"
+            ), parameters)
+            connection.execute(text(
+                "INSERT INTO observations (id, timestamp, species, species_id, obs_date, "
+                "raw_note, source, session_id) "
+                "VALUES (:id, now(), '旧别名', :id, '2025-02-30', '关联原文', 'user', :session_id)"
+            ), parameters)
+            connection.execute(text(
+                "INSERT INTO photos (id, content_hash, storage_path, original_filename, "
+                "mime_type, size_bytes, species_id, session_id, observation_id) "
+                "VALUES (:id, 'synthetic', '/old/synthetic.jpg', '旧照片.jpg', "
+                "'image/jpeg', 4, :id, :session_id, :id)"
+            ), parameters)
+        original = legacy_snapshot(test_engine)
         command.upgrade(alembic_config, "head")
         inspector = inspect(test_engine)
         tables = set(inspector.get_table_names())
@@ -108,7 +142,7 @@ def main() -> int:
                 "JOIN sessions ON observations.session_id = sessions.id WHERE observations.id = :id"
             ), {"id": fixture_id}).one()
 
-        check("migration 到达 0004 head", revision == "0004", str(revision))
+        check("migration 到达 0005 head", revision == "0005", str(revision))
         check("旧观测从版本 1 开始且旧批次令牌为空", version == 1 and token is None)
         check("创建 observations 表", "observations" in tables, str(tables))
         check("创建 species 表", "species" in tables, str(tables))
@@ -173,6 +207,39 @@ def main() -> int:
                       for item in inspector.get_check_constraints("observations")))
 
         with test_engine.begin() as connection:
+            statuses = dict(connection.execute(text(
+                "SELECT id, identity_status FROM observations"
+            )).all())
+            try:
+                with connection.begin_nested():
+                    connection.execute(text("UPDATE observations SET identity_status = 'unknown'"))
+            except IntegrityError as error:
+                constraint_enforced = error.orig.diag.constraint_name == "ck_observations_identity_status"
+            else:
+                constraint_enforced = False
+        check("身份状态非空、默认 unmapped、拒绝非法值；待复核提交 ID 为可空 UUID",
+              constraint_enforced and not columns["identity_status"]["nullable"]
+              and "unmapped" in str(columns["identity_status"]["default"])
+              and columns["unresolved_species_id"]["nullable"]
+              and columns["unresolved_species_id"]["type"].__class__.__name__ == "UUID")
+        check("0005 按旧物种 ID 是否存在回填",
+              statuses == {fixture_id: "unmapped", linked_id: "pending_review"})
+        check("0005 前向保留所有原字段、UUID、原文和关系", legacy_snapshot(test_engine) == original)
+
+        command.downgrade(alembic_config, "0004")
+        fields = {column["name"] for column in inspect(test_engine).get_columns("observations")}
+        check("0005 回滚移除新增字段并保留所有旧字段与关系",
+              not {"identity_status", "unresolved_species_id"} & fields
+              and legacy_snapshot(test_engine) == original)
+        command.upgrade(alembic_config, "0005")
+        with test_engine.connect() as connection:
+            restored_statuses = dict(connection.execute(text(
+                "SELECT id, identity_status FROM observations"
+            )).all())
+        check("0005 再升级仍按旧物种 ID 保守分类",
+              restored_statuses == statuses and legacy_snapshot(test_engine) == original)
+
+        with test_engine.begin() as connection:
             connection.execute(text("UPDATE observations SET version = 3 WHERE id = :id"), {"id": fixture_id})
             connection.execute(text(
                 "UPDATE sessions SET client_token = :id, confirmation_hash = 'fixture', "
@@ -189,7 +256,7 @@ def main() -> int:
               "version" not in {col["name"] for col in inspector.get_columns("observations")}
               and not CONFIRMATION_COLUMNS & {col["name"] for col in inspector.get_columns("sessions")}
               and tuple(preserved) == ("旧观测", "旧批次原文"))
-        command.upgrade(alembic_config, "head")
+        command.upgrade(alembic_config, "0004")
         with test_engine.connect() as connection:
             version = connection.execute(
                 text("SELECT version FROM observations WHERE id = :id"), {"id": fixture_id}
@@ -207,7 +274,7 @@ def main() -> int:
                 "SELECT (SELECT count(*) FROM observations) + (SELECT count(*) FROM sessions) "
                 "+ (SELECT count(*) FROM photos) + (SELECT count(*) FROM species)"
             )).scalar_one()
-        check("空 schema 从 base 直接升级到 0004", revision == "0004" and empty == 0)
+        check("空 schema 从 base 直接升级到 0005", revision == "0005" and empty == 0)
         test_engine.dispose()
     finally:
         if old_url is None:

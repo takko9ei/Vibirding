@@ -74,6 +74,10 @@ class ObservationRow(Base):
     __tablename__ = "observations"
     __table_args__ = (
         CheckConstraint("version > 0", name="ck_observations_version_positive"),
+        CheckConstraint(
+            "identity_status IN ('confirmed', 'pending_review', 'unmapped')",
+            name="ck_observations_identity_status",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
@@ -93,6 +97,8 @@ class ObservationRow(Base):
         Uuid(as_uuid=True),
         ForeignKey("species.id", ondelete="SET NULL"),
     )
+    identity_status: Mapped[str] = mapped_column(Text, server_default="unmapped", nullable=False)
+    unresolved_species_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True))
     session_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("sessions.id", ondelete="SET NULL"),

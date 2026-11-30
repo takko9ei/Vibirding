@@ -336,6 +336,67 @@ h3 {
   margin-bottom: var(--space-4);
 }
 
+.life-list {
+  overflow-wrap: anywhere;
+}
+
+.life-list a {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.life-list .muted,
+.life-list__sightings span,
+.life-list__sightings small {
+  color: var(--color-muted);
+}
+
+.life-list__species,
+.life-list__review,
+.life-list__sightings {
+  list-style: none;
+  padding: 0;
+  margin: var(--space-4) 0 0;
+}
+
+.life-list__species > li,
+.life-list__review > li,
+.life-list__sightings > li {
+  display: grid;
+  gap: var(--space-1);
+  padding-block: var(--space-3);
+  border-top: 1px solid var(--color-muted);
+}
+
+.life-list__species > li {
+  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
+  gap: var(--space-3);
+}
+
+.life-list__review-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.life-list__range {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--space-5);
+  row-gap: var(--space-2);
+  margin: 0;
+}
+
+.life-list__range dt {
+  font-weight: 700;
+}
+
+.life-list__range dd {
+  margin: 0;
+}
+
 .number-stamp {
   width: 52px;
   height: 52px;
@@ -553,6 +614,39 @@ input::placeholder {
   font-size: 1rem;
 }
 
+.filters__species {
+  min-width: 0;
+}
+
+.filters__species > button {
+  width: 100%;
+  margin-top: var(--space-2);
+}
+
+.filters__identity,
+.filters__lookup {
+  grid-column: 1 / -1;
+}
+
+.filters__identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.filters .species-options {
+  position: static;
+}
+
+.records-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
 .list-placeholder {
   display: flex;
   min-height: 330px;
@@ -578,6 +672,13 @@ input::placeholder {
   display: flex;
   align-items: end;
   gap: var(--space-2);
+}
+
+@media (min-width: 851px) {
+  .filters__actions {
+    align-items: start;
+    padding-top: 1.6rem;
+  }
 }
 
 .filters__actions .button {
