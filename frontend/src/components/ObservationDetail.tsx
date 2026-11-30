@@ -109,7 +109,8 @@ export function ObservationDetail({
             <div><dt>日期</dt><dd>{show(detail.obs_date)}</dd></div>
             <div><dt>时段</dt><dd>{show(detail.time_of_day)}</dd></div>
             <div><dt>地点</dt><dd>{show(detail.place)}</dd></div>
-            <div><dt>数量</dt><dd>{detail.count === null ? '未记录' : `${detail.count} 只`}</dd></div>
+            <div><dt>数量</dt><dd>{detail.count !== null ? `${detail.count} 只`
+              : detail.flags.includes('count_many') ? '很多（未记录确切数量）' : '未记录'}</dd></div>
             <div><dt>行为</dt><dd>{show(detail.behavior)}</dd></div>
             <div><dt>置信度</dt><dd>{detail.confidence === null ? '未提供' : `${Math.round(detail.confidence * 100)}%`}</dd></div>
           </dl>

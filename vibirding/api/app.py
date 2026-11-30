@@ -35,12 +35,14 @@ from ..schemas import (
     LifeListReviewResult,
     LifeListSpeciesResponse,
     MediaUploadResponse,
+    ModelResponse,
     ObservationCreateRequest,
     ObservationDetail,
     ObservationListResponse,
     ObservationUpdateRequest,
     ParseRequest,
     ParseResult,
+    QuickMemoParseResult,
     SpeciesSearchResponse,
 )
 from ..services.assembly import ParseAssemblyError, ParseAssemblyService
@@ -80,7 +82,9 @@ from ..services.preview import (
     ParseMediaNotFoundError,
     ParsePreviewError,
     ParsePreviewService,
+    load_preview_media,
 )
+from ..services.quick_memo import QuickMemoParser
 from ..services.taxonomy import TaxonomyQueryError, TaxonomyService
 from ..tools.bird_id import BirdIdTool
 from .diagnostics import (
@@ -131,6 +135,7 @@ def create_app(
     observation_deleter = ObservationDeleteService(resolved_session_factory)
     life_list = LifeListService(resolved_session_factory)
     taxonomy = TaxonomyService(resolved_session_factory)
+    memo_parser = QuickMemoParser(_WebModel(), taxonomy)
     app = FastAPI(
         title="Vibirding API",
         version="2.0.0",
@@ -187,7 +192,7 @@ def create_app(
 
     @app.post(
         "/api/parse",
-        response_model=ParseResult,
+        response_model=ParseResult | QuickMemoParseResult,
         responses={
             status.HTTP_404_NOT_FOUND: {"description": "Media not found"},
             status.HTTP_502_BAD_GATEWAY: {
@@ -196,9 +201,20 @@ def create_app(
             },
         },
     )
-    def parse_preview(request: ParseRequest) -> ParseResult:
+    def parse_preview(request: ParseRequest) -> ParseResult | QuickMemoParseResult:
         started = perf_counter()
         try:
+            if request.mode == "quick_memo":
+                load_preview_media(resolved_session_factory, request.media_ids)
+                reference_date = request.reference_date or memo_parser.reference_date()
+                try:
+                    return memo_parser.parse(request.text, request.media_ids, reference_date)
+                except TextSplitError:
+                    log_event(Stage.MODEL_STRUCTURE, Outcome.MODEL_FAILED, started)
+                except RequestProblem as problem:
+                    if problem.outcome != Outcome.MODEL_FAILED:
+                        raise
+                return memo_parser.unparsed(request.text, request.media_ids, reference_date)
             return get_parse_service().parse(request.text, request.media_ids)
         except ParseMediaNotFoundError:
             raise RequestProblem(404, "找不到所选照片，请重新上传后再整理。") from None
@@ -399,26 +415,38 @@ def _model_call_failure(error: Exception, started: float) -> RequestProblem:
     return model_failure(Stage.MODEL_REQUEST, started)
 
 
-class _WebTextSplitter:
+class _WebModel:
     def __init__(self) -> None:
-        self._splitter: TextSplitService | None = None
+        self._client: DeepSeekClient | None = None
         self._lock = Lock()
 
-    def split(self, text: str) -> list[DraftObservation]:
+    def complete(self, messages: list[dict], tools: list[dict] | None = None) -> ModelResponse:
         with self._lock:
-            if self._splitter is None:
+            if self._client is None:
                 started = perf_counter()
                 try:
-                    self._splitter = TextSplitService(DeepSeekClient())
+                    self._client = DeepSeekClient()
                 except Exception:
                     raise model_failure(Stage.MODEL_INIT, started) from None
                 log_event(Stage.MODEL_INIT, Outcome.MODEL_OK, started)
-            splitter = self._splitter
+            client = self._client
         started = perf_counter()
         try:
-            return splitter.split(text)
-        except (DeepSeekError, APIError, TimeoutError) as exc:
+            return client.complete(messages, tools=tools)
+        except (ValueError, IndexError, AttributeError, TypeError):
+            raise model_failure(Stage.MODEL_STRUCTURE, started) from None
+        except Exception as exc:
             raise _model_call_failure(exc, started) from None
+
+
+class _WebTextSplitter:
+    def __init__(self) -> None:
+        self._splitter = TextSplitService(_WebModel())
+
+    def split(self, text: str) -> list[DraftObservation]:
+        started = perf_counter()
+        try:
+            return self._splitter.split(text)
         except (ValueError, IndexError, AttributeError, TypeError):
             # Payload conversion and text split validation both run inside split().
             raise model_failure(Stage.MODEL_STRUCTURE, started) from None
