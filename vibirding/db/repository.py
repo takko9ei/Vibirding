@@ -62,9 +62,12 @@ class ObservationRepository:
         filters: ObservationFilters,
         *,
         limit: int,
+        before_sequence_no: int | None = None,
     ) -> list[ObservationRow]:
         """Return the bounded management list without changing legacy order."""
         statement = _observation_statement(filters)
+        if before_sequence_no is not None:
+            statement = statement.where(ObservationRow.sequence_no < before_sequence_no)
         return list(
             self._session.scalars(
                 statement.order_by(ObservationRow.sequence_no.desc()).limit(limit)
@@ -431,6 +434,8 @@ def _observation_statement(filters: ObservationFilters) -> Select[tuple[Observat
             ObservationRow.species.is_not(None),
             ObservationRow.species.contains(filters.species_label, autoescape=True),
         )
+    if filters.species_id is not None:
+        statement = statement.where(ObservationRow.species_id == filters.species_id)
     if filters.require_obs_date:
         statement = statement.where(ObservationRow.obs_date.is_not(None))
     # Bound comparisons already exclude NULL and keep legacy dates as text.

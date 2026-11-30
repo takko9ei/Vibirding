@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture B3 or C1 list responses and offline CLI output on the same fixtures."""
+"""Compare B3, C1 and C2 list responses and offline CLI output on the same fixtures."""
 
 from __future__ import annotations
 
@@ -32,6 +32,8 @@ RIVER_BAY = {"place": "河湾"}
 DATES = {"date_from": "2026-09-01", "date_to": "2026-09-30"}
 BAD_REQUEST = "查询条件无效，请检查日期范围后重试。"
 BAD_FORMAT = "请求格式不正确，请检查输入后重试。"
+SPECIES_ID_CASE = "规范物种 ID 参数"
+CONTINUED_CASES = {"默认 limit", "空白条件等同默认", "limit 下限", "limit 上限", "offset 0", "offset 2"}
 
 WEB_CASES = (
     ("地点子串及序号倒序", RIVER_BAY, "FEDCBA"),
@@ -40,7 +42,7 @@ WEB_CASES = (
     ("日期区间两端包含", DATES, "GECBA"),
     ("地点与日期交集", {**RIVER_BAY, **DATES}, "ECBA"),
     ("物种展示名", {"species": "同名鸟"}, "GBA"),
-    ("规范物种 ID 参数", {"species": "同名鸟", "species_id": str(SPECIES_IDS[0])}, "GBA"),
+    (SPECIES_ID_CASE, {"species": "同名鸟", "species_id": str(SPECIES_IDS[0])}, "GBA"),
     ("自由标签", {"species": "旧标签"}, "C"),
     ("缺日期无界限", {"species": "无日期鸟"}, "D"),
     ("缺日期有界限", {"species": "无日期鸟", "date_from": DATES["date_from"]}, ""),
@@ -115,7 +117,7 @@ def capture_cli(factory, trace_dir: Path) -> dict:
     return results
 
 
-def capture() -> dict:
+def capture(c2: bool) -> dict:
     from fastapi.testclient import TestClient
     from sqlalchemy import func, select
 
@@ -144,7 +146,17 @@ def capture() -> dict:
             for label, params, keys in WEB_CASES:
                 response = client.get("/api/observations", params=params)
                 body = response.json()
-                assert response.status_code == 200 and set(body) == {"items"}, (label, body)
+                expected_fields = {"items", "next_cursor", "has_more"} if c2 else {"items"}
+                assert response.status_code == 200 and set(body) == expected_fields, (label, body)
+                if c2:
+                    has_more = label in CONTINUED_CASES
+                    assert body["has_more"] is has_more, (label, body)
+                    if has_more:
+                        assert isinstance(body["next_cursor"], str) and body["next_cursor"], (label, body)
+                    else:
+                        assert body["next_cursor"] is None, (label, body)
+                    if label == SPECIES_ID_CASE:
+                        keys = "GA"
                 actual_ids = [item["observation_id"] for item in body["items"]]
                 assert actual_ids == [str(IDS[key]) for key in keys], (label, actual_ids)
                 web[label] = {"status": response.status_code, "body": body, "ids": list(keys)}
@@ -167,17 +179,33 @@ def main() -> None:
     parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--compare", type=Path, help="Snapshot captured from the baseline source")
+    parser.add_argument("--c2", action="store_true", help="Check C2 against a C1 snapshot")
     args = parser.parse_args()
+    if args.c2 and not args.compare:
+        parser.error("--c2 requires a C1 --compare snapshot")
     sys.path.insert(0, str(args.source.resolve()))
 
-    current = capture()
+    current = capture(args.c2)
     args.output.write_text(json.dumps(current, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     baseline = json.loads(args.compare.read_text(encoding="utf-8")) if args.compare else current
     for surface, cases in current.items():
         reference = baseline[surface]
         assert reference.keys() == cases.keys(), (surface, reference.keys(), cases.keys())
         for label, case in cases.items():
-            assert case == reference[label], (surface, label, reference[label], case)
+            expected = reference[label]
+            comparable = case
+            if args.c2 and surface == "Web" and case["status"] == 200:
+                comparable = {**case, "body": {"items": case["body"]["items"]}}
+                if label == SPECIES_ID_CASE:
+                    expected = {
+                        **expected,
+                        "ids": ["G", "A"],
+                        "body": {"items": [
+                            item for item in expected["body"]["items"]
+                            if item["species_id"] == str(SPECIES_IDS[0])
+                        ]},
+                    }
+            assert comparable == expected, (surface, label, expected, comparable)
             keys = case.get("ids", [])
             status = case.get("status", case.get("exit"))
             print(f"[PASS] {surface} {label} | status={status} | count={len(keys)} | {' '.join(keys)}")

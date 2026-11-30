@@ -464,11 +464,13 @@ class ObservationDetail(ObservationSummary):
 
 
 class ObservationListResponse(BaseModel):
-    """Extensible envelope for the current bounded observation list."""
+    """One observation page and its continuation metadata."""
 
     model_config = ConfigDict(extra="forbid")
 
     items: list[ObservationSummary]
+    next_cursor: str | None = None
+    has_more: bool = False
 
 
 class ObservationUpdateRequest(BaseModel):

@@ -56,6 +56,11 @@ export function ObservationDetail({
             ×
           </button>
         )}
+        {!mobile && mobileOpen && (
+          <button className="button button--secondary button--compact" onClick={onCloseMobile} type="button">
+            返回列表
+          </button>
+        )}
       </div>
 
       {loading ? (
