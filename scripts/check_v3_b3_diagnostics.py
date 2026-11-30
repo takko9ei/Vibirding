@@ -295,9 +295,9 @@ def exercise(pg_bin: Path, output: Path, cluster: Path) -> None:
             with server("app") as app:
                 ready = wait_http(app, f"{app_url}/readyz")
                 save_diagnostic(ready)
-                check("B1 empty DB reaches head 0004 and ignores malformed build ID", ready.status_code == 200
+                check("B1 empty DB reaches head 0005 and ignores malformed build ID", ready.status_code == 200
                       and ready.json() == {
-                          "status": "ready", "db_revisions": ["0004"], "expected_revision": "0004",
+                          "status": "ready", "db_revisions": ["0005"], "expected_revision": "0005",
                           "build_type": "development", "build_sha": None,
                       })
                 health = client.get("/healthz")
@@ -314,10 +314,11 @@ def exercise(pg_bin: Path, output: Path, cluster: Path) -> None:
                         "VALUES (:id, 'fixture', 'azwmag1', '灰喜鹊', 'Cyanopica cyanus')"
                     ), {"id": uuid4()})
 
-                home, records = client.get("/"), client.get("/observations")
+                home, records, life_list = (client.get(path) for path in ("/", "/observations", "/life-list"))
                 asset = re.search(r'src="(/assets/[^"]+\.js)"', home.text)
-                check("B1 both pages and production JavaScript are same-origin",
-                      home.status_code == records.status_code == 200 and home.content == records.content
+                check("B1 three pages and production JavaScript are same-origin",
+                      home.status_code == records.status_code == life_list.status_code == 200
+                      and home.content == records.content == life_list.content
                       and asset is not None and client.get(asset[1]).status_code == 200)
                 good = client.post("/api/media", files={"photo": (FILENAME, GOOD_PHOTO, "image/jpeg")})
                 bad = client.post("/api/media", files={"photo": (FILENAME, BAD_PHOTO, "image/jpeg")})
@@ -510,7 +511,7 @@ def exercise(pg_bin: Path, output: Path, cluster: Path) -> None:
                 check("B1 invalid revision fails startup as migration_failed",
                       failed.wait(timeout=10) != 0 and stage("migration-startup-failed", "startup", "db", "migration_failed"))
             with engine.begin() as connection:
-                connection.execute(text("UPDATE alembic_version SET version_num = '0004'"))
+                connection.execute(text("UPDATE alembic_version SET version_num = '0005'"))
 
             expect(page.get_by_role("button", name="筛选", exact=True)).to_be_visible()
             page.get_by_role("button", name="筛选", exact=True).click()

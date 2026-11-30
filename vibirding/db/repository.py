@@ -48,6 +48,21 @@ class ObservationRepository:
         )
         self._session.flush()
 
+    def life_list_rows(
+        self, species_id: uuid.UUID | None = None,
+    ) -> list[tuple[ObservationRow, SpeciesRow | None, bool]]:
+        """Read membership and catalog names in the same database snapshot."""
+        member = (ObservationRow.identity_status == "confirmed") & SpeciesRow.id.is_not(None)
+        statement = (
+            select(ObservationRow, SpeciesRow, member)
+            .outerjoin(SpeciesRow, ObservationRow.species_id == SpeciesRow.id)
+            .where(*_observation_predicates(ObservationFilters(species_id=species_id)))
+            .order_by(ObservationRow.sequence_no.desc())
+        )
+        if species_id is not None:
+            statement = statement.where(member)
+        return [(row, species, included) for row, species, included in self._session.execute(statement)]
+
     def query(
         self,
         filters: ObservationFilters,
@@ -113,6 +128,19 @@ class ObservationRepository:
         user_id: uuid.UUID | None,
     ) -> None:
         """Stage one confirmed v2 draft in the caller's transaction/savepoint."""
+        species_id = draft.species_id
+        identity_status = "unmapped"
+        unresolved_species_id = None
+        if species_id is not None:
+            # Hold a key-share lock so the catalog entry survives the pending insert.
+            catalog_id = self._session.scalar(
+                select(SpeciesRow.id).where(SpeciesRow.id == species_id)
+                .with_for_update(read=True, key_share=True)
+            )
+            identity_status = "confirmed" if catalog_id is not None else "pending_review"
+            if catalog_id is None:
+                unresolved_species_id, species_id = species_id, None
+
         self._session.add(
             ObservationRow(
                 id=observation_id,
@@ -121,7 +149,9 @@ class ObservationRepository:
                 obs_date=draft.obs_date,
                 time_of_day=draft.time_of_day,
                 species=draft.species_label,
-                species_id=draft.species_id,
+                species_id=species_id,
+                identity_status=identity_status,
+                unresolved_species_id=unresolved_species_id,
                 session_id=session_id,
                 count=draft.count,
                 behavior=draft.behavior,
@@ -422,27 +452,31 @@ class PhotoRepository:
 
 
 def _observation_statement(filters: ObservationFilters) -> Select[tuple[ObservationRow]]:
-    statement = select(ObservationRow)
+    return select(ObservationRow).where(*_observation_predicates(filters))
+
+
+def _observation_predicates(filters: ObservationFilters):
+    predicates = []
     if filters.place is not None:
-        statement = statement.where(
+        predicates.extend((
             ObservationRow.place.is_not(None),
             ObservationRow.place.contains(filters.place, autoescape=True),
-        )
+        ))
     if filters.species_label is not None:
-        statement = statement.where(
+        predicates.extend((
             ObservationRow.species.is_not(None),
             ObservationRow.species.contains(filters.species_label, autoescape=True),
-        )
+        ))
     if filters.species_id is not None:
-        statement = statement.where(ObservationRow.species_id == filters.species_id)
+        predicates.append(ObservationRow.species_id == filters.species_id)
     if filters.require_obs_date:
-        statement = statement.where(ObservationRow.obs_date.is_not(None))
+        predicates.append(ObservationRow.obs_date.is_not(None))
     # Bound comparisons already exclude NULL and keep legacy dates as text.
     if filters.date_from is not None:
-        statement = statement.where(ObservationRow.obs_date >= filters.date_from)
+        predicates.append(ObservationRow.obs_date >= filters.date_from)
     if filters.date_to is not None:
-        statement = statement.where(ObservationRow.obs_date <= filters.date_to)
-    return statement
+        predicates.append(ObservationRow.obs_date <= filters.date_to)
+    return predicates
 
 
 def _parse_timestamp(value: str) -> datetime:

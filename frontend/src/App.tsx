@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { AppShell } from './components/AppShell.tsx'
 import { CapturePage } from './pages/CapturePage.tsx'
+import { LifeListPage } from './pages/LifeListPage.tsx'
 import { ObservationsPage } from './pages/ObservationsPage.tsx'
 
 function App() {
@@ -9,6 +10,7 @@ function App() {
       <Route element={<AppShell />}>
         <Route index element={<CapturePage />} />
         <Route path="observations" element={<ObservationsPage />} />
+        <Route path="life-list" element={<LifeListPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

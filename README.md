@@ -80,7 +80,7 @@ flowchart TD
 <http://127.0.0.1:8000/> 记一笔，或直接打开 <http://127.0.0.1:8000/observations>
 管理记录。页面、构建资源、API 与媒体共用这个地址。后台启动可用 `docker compose up -d`。
 首次启动会等待 PostgreSQL 的 TCP 健康检查，再由 Uvicorn 在监听 HTTP 前运行
-`alembic upgrade head`（当前 `0004`）。空库会创建四张业务表；已有库只执行待应用的前向迁移。
+`alembic upgrade head`（当前 `0005`）。空库会创建四张业务表；已有库只执行待应用的前向迁移。
 `docker compose restart` 保留数据库和媒体卷，普通停机可用 `docker compose down`。
 数据库卷 `vibirding_postgres_data` 和媒体卷 `vibirding_media_data` 保存业务数据。
 Compose 将媒体卷挂载到 `/app/media`。新照片只记录相对媒体根的哈希文件名。
@@ -209,6 +209,12 @@ B4 的本机演练使用两个从缓存 Debian 包解出的 PostgreSQL 16.15 loo
 及 JPEG、真实 Uvicorn/Vite/Chromium 和离线识别桩。真实 provider 调用为 0。本机无 Docker，
 镜像构建、`docker compose up` 及上述容器命令待在有 Docker 的主机实跑。
 
+**恢复旧包到 D3。** 格式 1 的 `0004` 包须先用 B4 基线 `1821d36` 的
+`python scripts/backup.py restore <包路径>` 恢复到新的空数据库及媒体根。
+随后在 D3 源码目录将 `DATABASE_URL` 指向该恢复库，执行
+`python -m alembic upgrade head`，确认 revision 为 `0005` 后启动 D3。D3 导出的
+`0005` 包直接用 D3 的恢复命令。还原时保留原始展示标签、UUID、笔记和照片关联。
+
 ### 源码开发
 
 需要 Python 3.10+ 和本地 PostgreSQL。使用 Compose 时需要 Docker。启动 Web 前端还需要
@@ -229,7 +235,7 @@ python -m alembic upgrade head
 python scripts/import_ebird_taxonomy.py
 ```
 
-Compose 启动本地 PostgreSQL，Alembic 升级至 `0004`。名录导入命令使用 `EBIRD_API_KEY`
+Compose 启动本地 PostgreSQL，Alembic 升级至 `0005`。名录导入命令使用 `EBIRD_API_KEY`
 访问 eBird，并幂等更新 PostgreSQL。运行离线验收时由脚本加载名录样例，可跳过该导入。
 `python scripts/import_ebird_taxonomy.py --dry-run` 使用相同名录下载与校验，读取本地名录并报告
 预计新增、更新和跳过的数量，全程无数据库写入。
@@ -398,6 +404,21 @@ npm run build
 
 ---
 
+### 生涯清单（D3）
+
+从顶部导航进入「生涯清单」。已确认且仍能关联到本地 eBird 名录的规范物种 ID 各计一次。
+同种不同标签会归并；点物种名称查看全部计入该种的观测，点观测标签可打开原始记录。
+首见和最近按合法的 `YYYY-MM-DD` 观测日期计算。身份已确认的缺日期或日期无效记录仍计种，
+并可在「全部观测」找到。清单也会单独列出这些记录。
+
+「身份待复核」表示旧记录的名录关联还需核实，或确认时名录已找不到提交的物种 ID。
+「无法映射」表示记录没有可用的规范 ID。两组均不参与种数、首见或最近。升级时，旧记录有 ID
+保留为待复核，无 ID 为无法映射，历史标签保持原样。人工复核操作与回填规则留待后续批准。
+维护名录时，在导入记录中注明实际 eBird release 与来源。
+
+API 为 `GET /api/life-list` 与 `GET /api/life-list/{species_id}`。Web 钻取地址为
+`/life-list?species_id=<物种 UUID>`。
+
 ## 用法
 
 统一入口 `python -m vibirding "<文本>" [选项]`。**记录**还是**查询**由模型自己判断，不用记子命令：
@@ -482,7 +503,7 @@ docs/               # architecture.md（唯一事实来源）· STATUS.md（进�
 data/               # gitignore：运行时 JSONL trace（按需自动创建）
 Dockerfile          # B1 前端构建和 Python 运行镜像
 docker-compose.yml  # B1 应用和 PostgreSQL 全栈
-frontend/           # Vite + React + TypeScript 双页 Web 应用
+frontend/           # Vite + React + TypeScript Web 应用
 ```
 
 ---

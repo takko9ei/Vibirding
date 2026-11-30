@@ -17,10 +17,10 @@
 **2.1–2.6 和 3.1–3.12 已完成并提交。** 3.12 随 PR #1 合并至 `v2`，合并提交
 `622401d` 是第 4 步复验基线，`5ac62b3` 为已标记的 `v2.0`。v2 遗留项 W1–W7 已随
 `2225360` 提交，发布证据见 [发布候选报告](handover/DEVELOPMENT_STATUS.md)。当前切片为
-**v3 B4**，范围以 [v3 审计 §4 B4](handover/V3_AUDIT_AND_PLAN.md#阶段-b--docker-部署与数据安全)
+**v3 D3**，范围以 [v3 审计 §4 D3](handover/V3_AUDIT_AND_PLAN.md#阶段-d--对话管理生涯清单与照片)
 和本文第 10 节为准。
 
-**不迁移旧数据。** v1 真实 `data/` 为空；这次是 schema migration，不是数据 migration。
+v1 真实 `data/` 为空，不导入 v1 文件。D3 仅对 PostgreSQL 历史行设置身份状态。
 
 ---
 
@@ -112,6 +112,7 @@ Vibirding/
 │   ├── v2-requirements.md                # 需求与已拍板决定
 │   └── STATUS.md
 ├── migrations/                           # 第 1 步：数据库迁移
+│   └── versions/0005_add_observation_identity_status.py  # D3
 ├── media/                                # 第 3.1 步：gitignore，SHA-256.jpg 文件名
 ├── vibirding/
 │   ├── schemas.py                        # v1 兼容模型 + 第 2.1/2.2 步批量模型
@@ -135,6 +136,7 @@ Vibirding/
 │   │   ├── media.py                      # 第 3.1 步 / B4：媒体保存、去重和可移植定位
 │   │   ├── preview.py                    # 第 3.2 步：读取媒体并编排解析预览流水线
 │   │   ├── observation_query.py            # C1：观测查询条件与调用方适配
+│   │   ├── life_list.py                  # D3：生涯清单及按种钻取
 │   │   └── observations.py               # 第 3.4–3.6 步：观测读取、编辑与删除服务
 │   └── api/
 │       ├── app.py                        # 第 3.1–3.7 步：FastAPI 工厂和当前 HTTP 路由
@@ -144,7 +146,7 @@ Vibirding/
 │   ├── src/
 │   │   ├── api/                          # HTTP client 与公开 API 类型
 │   │   ├── components/                   # 跨页面共享壳层组件
-│   │   ├── pages/                        # 记一笔 / 观察记录
+│   │   ├── pages/                        # 记一笔 / 观察记录 / 生涯清单（LifeListPage.tsx）
 │   │   ├── App.tsx                       # 路由表
 │   │   ├── main.tsx                      # React 入口
 │   │   └── styles.css                    # 设计 token、全局样式与响应式壳层
@@ -160,7 +162,8 @@ Vibirding/
     ├── check_v3_b3_diagnostics.py         # B3：隔离服务故障注入和哨兵扫描
     ├── check_v3_c1_observation_queries.py # 同一合成夹具核对 B3、C1 与 C2 的兼容行为
     ├── check_v3_c2_observation_lists.py   # C2：合成数据及浏览器验收 T-05–T-07
-    └── check_v3_b4_backup.py              # B4：隔离实例和合成数据验收 T-20
+    ├── check_v3_b4_backup.py              # B4：隔离实例和合成数据验收 T-20
+    └── check_v3_d3_life_list.py           # D3：迁移、T-15/T-16 与浏览器验收
 ```
 
 ---
@@ -351,7 +354,7 @@ SpeciesSearchResponse
 ### 4.3 PostgreSQL 表设计
 
 第 1 步创建 `observations` 及数据库基础设施。2.3 的 `0002` 引入 `species`，2.4 的
-`0003` 引入 `sessions`、`photos` 和批次关联。收尾切片的迁移 head 为 `0004`。
+`0003` 引入 `sessions`、`photos` 和批次关联。D3 的迁移 head 为 `0005`。
 
 | 表 | 阶段 | 关键字段与约束 |
 | --- | --- | --- |
@@ -372,6 +375,10 @@ NULL。`photos` 行代表已经由上传阶段保存到文件系统的媒体元�
 `confirmation_result JSONB`，给 `observations` 增加 `version INTEGER NOT NULL DEFAULT 1`，
 约束版本为正数。已有观测和新建观测从 1 开始，旧批次令牌字段为空。回退到 `0003` 保留原有
 业务数据及关系，移除令牌、确认响应快照和版本字段。
+
+`0005` 给 `observations` 增加非空文本 `identity_status`，默认 `unmapped`，CHECK 约束取值见
+§6.20。另加可空 UUID `unresolved_species_id`，保存确认时当前名录找不到的提交 ID，供复核。
+`species_id` 继续是名录外键。降回 `0004` 移除两个新字段及 CHECK，保留旧字段及关联。
 
 第 1 步数据库技术栈固定为 **SQLAlchemy 2.x + Alembic + psycopg 3**。应用和测试均从
 `DATABASE_URL` 建立同步连接；本地 Docker 使用独立的 `vibirding` 数据库。Alembic 是 schema
@@ -540,7 +547,7 @@ BatchWriteService.confirm(batch: ConfirmedBatch) -> BatchWriteResult
   `SELECT ... FOR UPDATE` 锁定它们，再创建 session 并把这些照片归入本批；未知或已被认领
   的 media ID 属于批次级错误，外层事务整体回滚。
 - 每条草稿在独立 savepoint 内验证并写入。草稿引用批次外照片、重复引用已由前一成功草稿
-  认领的照片、或引用不存在的 `species_id` 时，仅该草稿进入 `failed[]`；其他草稿继续。
+  认领的照片时，仅该草稿进入 `failed[]`；其他草稿继续。D3 起不存在的物种 ID 按 §6.20 保存为待复核。
 - 成功项生成完整 observation UUID/UTC timestamp，保存 `session_id`、`species_id`、兼容
   species 显示名和 v1 字段；其照片写入 `observation_id`。同一草稿可关联多张照片。
 - session 最终状态为 `completed`、`partial` 或 `failed`；即使所有草稿失败，也保留已确认
@@ -691,7 +698,7 @@ POST /api/observations
 - 请求级重复 media/draft ID 返回 400；未知 media ID 返回 404；媒体已属于其他 session 返回
   409。以上批次级失败必须整体回滚，不创建新的 session。
 - 一旦批次确认被接收，即创建审计 session 并返回 201。每条草稿继续使用 2.4 的 savepoint
-  语义：有效项进入 `created[]`，物种/照片引用等单条错误进入 `failed[]`；部分成功乃至全部
+  语义：有效项进入 `created[]`，照片引用等单条错误进入 `failed[]`；部分成功乃至全部
   草稿失败仍是 201，因为对应的 confirmed session 已经创建并记录 partial/failed 状态。
 - `created[]` 和 `failed[]` 始终同时出现并保持各自的输入顺序。成功 observation 保存编辑后的
   草稿字段，照片关联到同一 session 和对应 observation；本切片不删除媒体文件。
@@ -812,12 +819,12 @@ GET /api/species?q=<query>&limit=20
 ### 6.16 B1 生产服务与探针契约
 
 - `vibirding.api.deployment:create_service_app` 是 Uvicorn 生产服务工厂。它要求已构建的
-  `frontend/dist`，在 `/`、`/observations` 提供 `index.html`，在 `/assets/` 提供构建资源。
+  `frontend/dist`，在 `/`、`/observations`、`/life-list` 提供 `index.html`，在 `/assets/` 提供构建资源。
   `/api/`、`/media/` 和文档仍由原路由处理。缺失资源和其他未注册路径返回原生 HTTP 404。
   Vite 开发模式继续使用 `api.app:create_app` 与现有代理；该业务工厂支持可选 lifespan 注入。
 - 生产服务在接收 HTTP 请求前，对 `DATABASE_URL` 指向的库运行 `alembic upgrade head`。
   迁移与 PostgreSQL 事务级 advisory lock 共用同一连接和事务，串行化该入口的并发启动。
-  空库建表，旧版库前向升级，到达 head 的库可重复启动。head 取自镜像内的迁移脚本（当前 `0004`）。
+  空库建表，旧版库前向升级，到达 head 的库可重复启动。head 取自镜像内的迁移脚本（当前 `0005`）。
 - `GET /healthz` 返回 `200 {"status":"alive"}`，无需访问 PostgreSQL。
   `GET /readyz` 读取 PostgreSQL 中的 Alembic 版本，返回 `status`、`db_revisions`、
   `expected_revision`、`build_type`、`build_sha`。当前版本恰为 head 时，返回 `200` 与
@@ -908,7 +915,7 @@ GET /api/species?q=<query>&limit=20
   `sequence_no ASC` 返回全部命中并沿用原工具输出。
 - Repository 用一套 SQL 谓词构造过滤，Web 和 CLI 各自保留排序、数量限制与返回形状。
   Web 服务继续批量读取关联照片。列表调用方为 Web 观察记录页及「记一笔」最近 N 条查询，
-  CLI 通过 `Log.query` 复用条件。详情读取沿用 §6.12。对话、经历及生涯清单的接入留给后续切片。
+  CLI 通过 `Log.query` 复用条件。详情读取沿用 §6.12。生涯清单复用同一谓词，见 §6.20。
 
 ### 6.19 B4 媒体路径与便携备份契约
 
@@ -916,7 +923,7 @@ GET /api/species?q=<query>&limit=20
   清理与备份共用媒体存储边界。新行的 `storage_path` 等于小写 SHA-256 加 `.jpg`，相对于当前根。
   查找优先使用当前根的哈希文件。该文件缺失时，仅对历史绝对路径尝试读取常规文件，要求其字节数
   与 SHA-256 符合照片行。其他相对路径不会按工作目录解析。清理保护当前根下的哈希文件和旧绝对
-  引用。恢复按哈希重建目录，保留照片行的原始路径文本、UUID 及所有关联。Alembic head 仍为 `0004`。
+  引用。恢复按哈希重建目录，保留照片行的原始路径文本、UUID 及所有关联。B4 发布时 head 为 `0004`。
   `ParsePreviewService` 由调用方传入同一媒体定位器。已登记但找不到原件时，原图返回 404，
   整理保留该图的失败警告和顺序，不调用识别器读取失效路径。
 - `python scripts/backup.py export <包路径>` 与 `python scripts/backup.py restore <包路径>`
@@ -939,6 +946,46 @@ GET /api/species?q=<query>&limit=20
   明确失败回收本次发布的文件。中断后目标库仍为空时，可用同一包重试，已存在且字节核验一致的
   包内文件可复用。
   若提交结果无法确认，保留媒体供核对。坏包、缺件和错误口令不会写入目标库或媒体根。
+
+### 6.20 D3 生涯清单、身份与日期契约
+
+- Q-06 沿用声明版本的本地 eBird 名录，导入方在维护记录声明 release 与来源。名录以稳定内部
+  UUID 关联，沿用 `(taxonomy_source, taxonomy_key)` 导入键；D3 无在线名录调用、名录版本登记
+  机制或合并/拆分操作。未来的合并/拆分须留人工处理记录。
+- `0005` 暂行回填：已有 `species_id` 的行设为 `pending_review`，空 ID 行设为 `unmapped`。
+  历史标签 `species`、UUID、原文及关联原样保留。**回填条件待用户批准**，须经样例验证后
+  另行实施。D3 包含状态展示，人工复核流程和回填工具留待后续。
+- 明确确认的新批次：提交非空 ID 且当前名录有该行时为 `confirmed`，展示标签仍来自草稿。
+  提交 ID 找不到时为 `pending_review`，保留提交 UUID 于 `unresolved_species_id`，外键
+  `species_id` 留空。无提交 ID 时为 `unmapped`；v1 单条写入无规范 ID，沿用此默认值。
+  新批次已采用明确的身份契约，旧行产生于旧语义，先保守分类。草稿 `needs_confirmation`
+  和历史 flags 不直接决定身份。已有 PATCH 改为另一有效 ID 时设为 `pending_review`，用
+  已有方式清除 ID 或改写为自由标签时设为 `unmapped`，相同 ID 的编辑和非身份编辑保留状态。
+  名录关联意外缺失的 `confirmed` 行也在读取时呈现为待复核。
+- 仅 `confirmed` 且关联存在的规范 ID 计种，同 ID 的别名合并，标题使用当前名录名称，
+  观测链接展示原始标签。清单与按种钻取采用同一成员谓词，钻取在此基础上用 §6.18 的
+  `species_id` 精确谓词。种项按规范中文名、UUID 升序。每种包含所有成员观测，合法日期按
+  `obs_date`、`timestamp`、`sequence_no` 升序，首见与最近分别取该有日期子集的首尾。
+  合法日期为严格 `YYYY-MM-DD` 的公历日期（0001–9999）；NULL、空或纯空白为缺日期，
+  其余不合法文本为非法日期。未知日期排在有日期之后，按时间戳及插入序号升序。
+- 身份与日期是独立维度。`pending_review`、`unmapped` 记录分别列出，均不参与种数和
+  首见/最近。缺日期或非法日期的记录另行列出，含有效成员和非成员。成员仍计种并保留在
+  按种钻取，但不参与首见/最近。仅有未知日期的种的两项时间统计均为 `null`。
+- `GET /api/life-list` 返回 `{species_count, items, pending_review, unmapped, unknown_dates}`。
+  `items` 元素含 `species_id, canonical_chinese_name, scientific_name, observation_count,
+  first_seen, last_seen`，首见/最近为观测摘要或 `null`。三个未知分组按插入序号降序。
+  `GET /api/life-list/{species_id}` 返回 `{species, observations}`，`species` 与清单同形，
+  `observations` 为全部成员摘要。合法 UUID 无已确认成员时为 404，非法 UUID 为 422。
+  D3 观测摘要含 `observation_id, species_id, species_label, place, obs_date, timestamp,
+  identity_status, unresolved_species_id, date_issue`，日期原因值为 `missing`、`invalid`
+  或 `null`。C1/C2 原 API 响应与日期过滤契约保留。
+- Web `/life-list` 展示清单及三个未知分组，`?species_id=<UUID>` 打开钻取并可直接访问。
+  Vite 开发与 B1 同源服务均托管该路径。
+  返回链接保留 `species_id` 并加 `view=list`，定位到原种项；浏览器返回也恢复原种项。
+  每条观测链接到 §8.9 的 `/observations?observation_id=<UUID>`。
+- B4 格式 1 的包仍要求版本与恢复程序匹配。升级旧 `0004` 包时，用 B4 基线 `1821d36`
+  的恢复工具还原到空数据库及媒体根，在启动 D3 前对恢复库运行 D3 的 `alembic upgrade head`。
+  D3 的导出与恢复在 `0005` 下继续使用格式 1。
 
 ## 7. 批量处理与权限流程（第 2 步）
 
@@ -991,6 +1038,8 @@ PostgreSQL 与本地媒体存储、确认写入边界及解析使用的 DeepSeek
 
 移动端沿用同一顶部框架：品牌位于第一行，两个页面入口换到第二行并保持可见；不隐藏为汉堡
 菜单。路由只对应上述两个页面，详情、编辑、删除确认和写入结果都是页面内状态。
+
+v3 D3 在同一顶部框架增加「生涯清单」，钻取沿用该页面及 §6.20 的 URL 契约。
 
 ### 8.3 `记一笔`页面
 
@@ -1213,7 +1262,7 @@ S4 的离线自检在零环境变量下运行，针对上传和轮询用例同�
 本文把需求落实为当前契约；如果二者发生冲突，先按需求修正本文，禁止靠对话临时改号。
 `STATUS.md` 只记录本表的执行结果，README 只提供使用说明，二者都不能另立开发顺序。
 
-第 4 步已标记 `v2.0`，v2 遗留项收尾已经提交。当前只执行 **v3 B4**，切片交给 Muse 审查、提交和推送。
+第 4 步已标记 `v2.0`，v2 遗留项收尾已经提交。当前只执行 **v3 D3**，切片交给 Muse 审查、提交和推送。
 
 | 切片 | 状态 / 后续次序 | 只做什么 | 完成与停止条件 |
 | --- | --- | --- | --- |
@@ -1243,19 +1292,25 @@ S4 的离线自检在零环境变量下运行，针对上传和轮询用例同�
 | v3 B3 诊断与安全日志 | 已提交并推送（`c54db27`） | §6.17 请求关联 ID、Web/DB/模型/识别四类故障与安全诊断，覆盖 R-22。 | T-22 与 B1 探针和同源专项 40/40，10 个哨兵扫描 8 份输出零命中。v1 13/13、v2 6/6、API 47/47、前端 28/28 与类型检查、lint、构建通过。本机无 Docker，容器和部署网关待验证。 |
 | v3 C1 观测读服务收口 | 已提交并推送（`ba07dc1`） | §6.18 类型化条件、Web 列表接线、CLI 复用谓词，保留 B3 行为。 | B3/C1 对比 Web 25/25、CLI 12/12。v1/v2 eval 13/13、6/6，API 47/47、读取 42/42，前端 28/28、类型检查、lint、构建、三档浏览器及 B1/B3 40/40。[本机验收记录](handover/V3_C1_ACCEPTANCE.md) 留存命令、矩阵与环境差异，真实 `docker compose up` 待有 Docker 的主机补做。 |
 | v3 C2 列表强化 | 已提交并推送（`ac77dc9`） | §6.18 游标翻页、规范物种与展示标签组合筛选、§8.9 URL 深链与详情返回。覆盖 R-05–R-07。 | T-05 11/11、T-06 17/17、T-07 6/6，135 个原始 UUID 分 7 页各一次且最旧详情可达。v1/v2 eval 13/13、6/6，API 47/47、读取 42/42，前端 28/28、类型检查、lint、构建、三档浏览器 15/15、B1/B3 40/40，C1 对比 Web 25/25、CLI 12/12。 |
-| v3 B4 备份与恢复 | **本地等价验收通过，待 Muse 审查** | §6.19 可换根媒体定位、加密整包导出、隔离校验和空目标恢复。覆盖 R-20。 | T-20 32/32。离线 13/13、6/6，API 47/47、读取 42/42，前端 28/28、类型检查、lint、构建、三档浏览器 15/15，B3 40/40，C1/C2 对比 Web 25/25、CLI 12/12。真实镜像构建和 Compose 验证待补。 |
+| v3 B4 备份与恢复 | 已提交并推送（`1821d36`） | §6.19 可换根媒体定位、加密整包导出、隔离校验和空目标恢复。覆盖 R-20。 | T-20 32/32。离线 13/13、6/6，API 47/47、读取 42/42，前端 28/28、类型检查、lint、构建、三档浏览器 15/15，B3 40/40，C1/C2 对比 Web 25/25、CLI 12/12。真实镜像构建和 Compose 验证待补。 |
+| v3 D3 生涯清单 | **本地等价验收通过，待 Muse 审查** | §6.20 身份状态和暂行回填、规范 ID 聚合、日期口径、未知分组与深链。覆盖 R-15、R-16。 | T-15 8/8、T-16 11/11、旧包恢复升级与回滚 5/5。v1/v2 eval 13/13、6/6，API 47/47、读取 42/42，迁移 36/36，前端 28/28、类型检查、lint、构建、三档浏览器 15/15，B3 40/40，C1/C2 对比 Web 25/25、CLI 12/12，C2 T-05 11/11、T-06 17/17、T-07 6/6，B4 T-20 32/32。 |
 
 C2 本机验收通过 `dpkg -x` 解包 PostgreSQL 16.15，以一次性数据目录和仅监听 loopback 的端口
 运行。API 与浏览器使用本地 Uvicorn、Vite、Playwright Chromium、桩与合成数据。B3 另用隔离
 PostgreSQL 实例在 Uvicorn 验证构建产物的同源托管与探针。真实 provider 调用为 0。本机无 Docker，
 真实 `docker build`、`docker compose up` 与目标网关待在部署环境验证，360px 为模拟触控。
 
-C2 保留 C1 对旧日期文本的比较口径，实测部分非 ISO 文本仍会落入日期范围。Q-06 的历史身份复核
-状态尚无独立字段，C2 按记录已保存的名录关联筛选。
+C2 保留 C1 对旧日期文本的比较口径，实测部分非 ISO 文本仍会落入日期范围。C2 按记录已保存的
+名录关联筛选；D3 的独立身份状态和日期校验用于 §6.20。
 
 B4 本机用 `dpkg -x` 解包的 PostgreSQL 16.15 启动两个一次性 loopback 实例，在异路径之间做
 合成数据恢复。GnuPG、真实 Uvicorn/Vite/Chromium 和离线识别桩通过专项。真实 provider 调用为 0。
 本机无 Docker，容器命令待在有 Docker 的主机上补做。
+
+D3 同样使用 `dpkg -x` 解包的 PostgreSQL 16.15 和两个一次性 loopback 实例。合成数据与
+本地桩覆盖迁移、恢复、实际 Uvicorn/Vite 和 Chromium 的 1024/736/360px 验收，360px 使用
+模拟触控。B3 再验证构建产物的同源托管。真实 provider 调用为 0。本机无 Docker，真实
+`docker build`、`docker compose up` 与部署网关待在有 Docker 的主机上验证。
 
 ---
 

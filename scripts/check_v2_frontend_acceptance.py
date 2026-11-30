@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 import httpx
 import uvicorn
@@ -26,7 +27,7 @@ sys.path.insert(0, str(ROOT))
 
 from scripts.db_test_support import temporary_schema  # noqa: E402
 from vibirding.api.app import create_app  # noqa: E402
-from vibirding.db.models import ObservationRow, PhotoRow, SessionRow, SpeciesRow  # noqa: E402
+from vibirding.db.models import ObservationRow, PhotoRow, SessionRow  # noqa: E402
 from vibirding.db.session import build_engine  # noqa: E402
 from vibirding.llm.mock import MockClient  # noqa: E402
 from vibirding.schemas import (  # noqa: E402
@@ -328,7 +329,8 @@ def project_help(page, base, mobile, issues):
     brand = page.get_by_role("link", name="Vibirding 首页")
     expect(brand.locator("svg path").first).to_be_attached()
     nav = page.get_by_role("navigation", name="主导航")
-    expect(nav.get_by_role("link")).to_have_count(2)
+    expect(nav.get_by_role("link")).to_have_count(3)
+    expect(nav.get_by_role("link", name="生涯清单")).to_have_attribute("href", "/life-list")
     help_button = button(page, "帮助")
     layout(page, "顶部品牌和导航", brand, *nav.get_by_role("link").all(), help_button)
     help_button.press("Enter")
@@ -354,7 +356,7 @@ def project_help(page, base, mobile, issues):
     assert page.url == f"{base}/"
 
 
-def capture(page, base, factory, stale_species_id, photos, requests, issues):
+def capture(page, base, factory, photos, requests, issues):
     page.goto(base)
     note = page.get_by_label("观察笔记")
     upload = page.get_by_label("选择照片")
@@ -365,7 +367,10 @@ def capture(page, base, factory, stale_species_id, photos, requests, issues):
     navigation = nav.get_by_role("link", name="记一笔")
     page.get_by_role("link", name="Vibirding 首页").press("Tab")
     focus(navigation)
-    for control in (nav.get_by_role("link", name="观察记录"), button(page, "帮助"), note, insert):
+    for control in (
+        nav.get_by_role("link", name="观察记录"), nav.get_by_role("link", name="生涯清单"),
+        button(page, "帮助"), note, insert,
+    ):
         page.keyboard.press("Tab")
         focus(control)
     page.keyboard.press("Shift+Tab")
@@ -467,11 +472,17 @@ def capture(page, base, factory, stale_species_id, photos, requests, issues):
     note.fill("在部分成功公园看见灰喜鹊和家燕")
     confirm = preview(2)
     assert counts(factory) == (4, 3, 2)
-    # Reproduce a catalog entry disappearing between preview and confirmation.
-    with factory.begin() as session:
-        session.delete(session.get(SpeciesRow, stale_species_id))
+    # A draft-level media validation error still exercises real partial writes.
+    outside_media_id = str(uuid4())
+
+    def reject_second_draft(route):
+        payload = route.request.post_data_json
+        payload["observations"][1]["photo_ids"] = [outside_media_id]
+        route.continue_(post_data=payload)
+
+    page.route(f"{base}/api/observations", reject_second_draft, times=1)
     write(confirm, (5, 4, 2), title="部分记录已写入")
-    expect(page.get_by_text("草稿引用的 species_id 不存在。")).to_be_visible()
+    expect(page.get_by_text("草稿引用了本批次之外的照片。")).to_be_visible()
     layout(page, "记一笔/部分成功", button(page, "记录下一次观察"))
     visual_spec(page, issues, "记一笔/部分成功")
     reset()
@@ -631,7 +642,7 @@ def run_width(browser, width, global_schemas):
         media_dir = root / "media"
         with temporary_schema(SCHEMA_PREFIX) as factory:
             taxonomy = TaxonomyService(factory)
-            _, _, stale = taxonomy.import_entries([
+            taxonomy.import_entries([
                 SpeciesCatalogEntry(
                     taxonomy_source="ebird", taxonomy_key=key, canonical_chinese_name=name,
                     scientific_name=scientific, aliases=["山喜鹊"] if name == GREY[0] else [],
@@ -670,8 +681,8 @@ def run_width(browser, width, global_schemas):
 
                     page.on("request", remember)
                     project_help(page, base, mobile, issues)
-                    print(f"[PASS] {width}px 鸟形品牌、双页导航、帮助内容及弹层焦点")
-                    capture(page, base, factory, stale.id, photos, requests, issues)
+                    print(f"[PASS] {width}px 鸟形品牌、三页导航、帮助内容及弹层焦点")
+                    capture(page, base, factory, photos, requests, issues)
                     print(f"[PASS] {width}px 记一笔：键盘焦点、布局、输入与只读查询、确认重试及部分成功")
                     manage(page, base, factory, photos, requests, mobile, issues)
                     assert not errors, errors

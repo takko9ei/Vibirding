@@ -76,12 +76,12 @@ def fixture_database(port, username, *, migrate=False):
 
 
 @contextlib.contextmanager
-def backup_cli(action, bundle, url, media, *, password=PASSWORD):
-    command = [sys.executable, str(ROOT / "scripts/backup.py"), action, str(bundle)]
+def backup_cli(action, bundle, url, media, *, password=PASSWORD, source=ROOT):
+    command = [sys.executable, str(source / "scripts/backup.py"), action, str(bundle)]
     environment = {**os.environ, "DATABASE_URL": url, "VIBIRDING_MEDIA_DIR": str(media)}
     master, slave = pty.openpty()
     process = subprocess.Popen(
-        command, cwd=ROOT, env=environment, stdin=slave, stdout=slave, stderr=slave,
+        command, cwd=source, env=environment, stdin=slave, stdout=slave, stderr=slave,
         start_new_session=True,
     )
     output = bytearray()
@@ -157,7 +157,8 @@ def seed(factory, original, legacy_only):
         session.flush()
         session.add_all([
             ObservationRow(id=linked_id, timestamp=moment, species="灰喜鹊", species_id=species,
-                           session_id=session_id, raw_note=RAW_NOTE, count=2, source="user", version=2),
+                           identity_status="confirmed", session_id=session_id, raw_note=RAW_NOTE,
+                           count=2, source="user", version=2),
             ObservationRow(id=standalone_id, timestamp=moment, species="旧记录", raw_note=NO_SESSION_NOTE,
                            source="user"),
         ])
@@ -374,8 +375,8 @@ def exercise(root, source, target, guard, rollback, browser):
         with tarfile.open(tar_path, "r:") as archive:
             manifest = json.load(archive.extractfile(MANIFEST))
             members = set(archive.getnames())
-        check("清单版本为 1 / 0004，导出含 4 张原件，包括锁内等待的上传，排除孤儿文件", (
-            manifest["format_version"] == 1 and manifest["schema_version"] == "0004"
+        check("清单版本为 1 / 0005，导出含 4 张原件，包括锁内等待的上传，排除孤儿文件", (
+            manifest["format_version"] == 1 and manifest["schema_version"] == "0005"
             and len(manifest["photos"]) == 4 and concurrent.content_hash in manifest["photos"]
             and members == {DUMP, MANIFEST, *(f"media/{digest}.jpg" for digest in manifest["photos"])}
         ))
