@@ -13,6 +13,7 @@ from fastapi import (
     FastAPI,
     File,
     Query,
+    Request,
     Response,
     UploadFile,
     status,
@@ -48,10 +49,12 @@ from ..services.batch import (
 )
 from ..services.matching import DryRunMatchingService
 from ..services.media import (
+    MediaPaths,
     MediaStorageService,
     MediaTooLargeError,
     MediaValidationError,
     UnsupportedMediaTypeError,
+    media_url,
 )
 from ..services.observation_query import ObservationCursorError, ObservationListQuery, ObservationQueryError
 from ..services.observations import (
@@ -107,12 +110,12 @@ def create_app(
     """Build an injectable application without opening a database connection."""
     configure_web_logging()
     resolved_session_factory = session_factory or build_session_factory()
-    resolved_media_dir = (media_dir or config.MEDIA_DIR).resolve()
-    resolved_media_dir.mkdir(parents=True, exist_ok=True)
     storage = MediaStorageService(
         resolved_session_factory,
-        resolved_media_dir,
+        media_dir or config.load_media_dir(),
     )
+    storage.paths.root.mkdir(parents=True, exist_ok=True)
+    media_responses = StaticFiles()
     active_parse_service = parse_service
     parse_service_lock = Lock()
     active_batch_service = batch_service or BatchWriteService(
@@ -134,7 +137,7 @@ def create_app(
         nonlocal active_parse_service
         with parse_service_lock:
             if active_parse_service is None:
-                active_parse_service = _build_parse_service(resolved_session_factory)
+                active_parse_service = _build_parse_service(resolved_session_factory, storage.paths)
             return active_parse_service
 
     @app.post(
@@ -173,7 +176,7 @@ def create_app(
         return MediaUploadResponse(
             media_id=stored.photo_id,
             hash=stored.content_hash,
-            url=f"/media/{stored.content_hash}.jpg",
+            url=media_url(stored.content_hash),
         )
 
     @app.post(
@@ -331,15 +334,21 @@ def create_app(
         except TaxonomyQueryError:
             raise RequestProblem(400, "请输入有效的物种名称后重试。") from None
 
-    app.mount(
-        "/media",
-        StaticFiles(directory=resolved_media_dir),
-        name="media",
-    )
+    @app.api_route("/media/{filename}", methods=["GET", "HEAD"], include_in_schema=False)
+    def original_photo(request: Request, filename: str) -> Response:
+        path = storage.find_original(filename)
+        if path is None:
+            raise RequestProblem(404, "找不到该照片，请检查地址。")
+        # Keep the existing static-file caching and range response semantics.
+        response = media_responses.file_response(path, path.stat(), request.scope)
+        if response.status_code == 200:
+            response.headers["Content-Type"] = "image/jpeg"
+        return response
+
     return app
 
 
-def _build_parse_service(session_factory: SessionFactory) -> ParsePreviewService:
+def _build_parse_service(session_factory: SessionFactory, media_paths: MediaPaths) -> ParsePreviewService:
     """Compose Web adapters; only a text split requires a model client."""
     taxonomy = TaxonomyService(session_factory)
     matching = DryRunMatchingService(taxonomy)
@@ -348,6 +357,7 @@ def _build_parse_service(session_factory: SessionFactory) -> ParsePreviewService
         text_splitter=_WebTextSplitter(),
         photo_preprocessor=PhotoPreprocessService(_WebBirdIdentifier(BirdIdTool())),
         assembly=ParseAssemblyService(matching),
+        media_paths=media_paths,
     )
 
 

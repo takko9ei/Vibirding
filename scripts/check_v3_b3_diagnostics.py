@@ -514,7 +514,8 @@ def exercise(pg_bin: Path, output: Path, cluster: Path) -> None:
 
             expect(page.get_by_role("button", name="筛选", exact=True)).to_be_visible()
             page.get_by_role("button", name="筛选", exact=True).click()
-            offline = page.get_by_text("无法连接 Web 服务", exact=False)
+            list_alert = page.get_by_role("alert").filter(has=page.get_by_text("记录列表读取失败", exact=True))
+            offline = list_alert.get_by_text("无法连接 Web 服务", exact=False)
             expect(offline).to_be_visible()
             offline_id = re.search(r"请求 ID ([0-9a-f-]+)", offline.inner_text())
             check("T-22 stopped backend gives Web recovery plus browser-generated ID",

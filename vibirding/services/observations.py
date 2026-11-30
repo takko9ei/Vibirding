@@ -21,6 +21,7 @@ from ..schemas import (
     ObservationSummary,
     ObservationUpdateRequest,
 )
+from .media import media_url
 from .observation_query import ObservationCursor, ObservationListQuery
 
 
@@ -88,9 +89,8 @@ class ObservationReadService:
                 grouped[photo.observation_id].append(photo)
         return grouped
 
-    @classmethod
+    @staticmethod
     def _to_summary(
-        cls,
         row: ObservationRow,
         photos: list[PhotoRow],
     ) -> ObservationSummary:
@@ -104,7 +104,7 @@ class ObservationReadService:
             obs_date=row.obs_date,
             time_of_day=row.time_of_day,
             photo_count=len(photos),
-            thumbnail_url=cls._photo_url(photos[0]) if photos else None,
+            thumbnail_url=media_url(photos[0].content_hash) if photos else None,
         )
 
     @classmethod
@@ -127,11 +127,11 @@ class ObservationReadService:
             session=cls._to_session(session_row) if session_row else None,
         )
 
-    @classmethod
-    def _to_photo(cls, row: PhotoRow) -> ObservationPhoto:
+    @staticmethod
+    def _to_photo(row: PhotoRow) -> ObservationPhoto:
         return ObservationPhoto(
             media_id=row.id,
-            url=cls._photo_url(row),
+            url=media_url(row.content_hash),
             original_filename=row.original_filename,
             mime_type=row.mime_type,
             size_bytes=row.size_bytes,
@@ -145,10 +145,6 @@ class ObservationReadService:
             raw_text=row.raw_text,
             status=row.status,
         )
-
-    @staticmethod
-    def _photo_url(row: PhotoRow) -> str:
-        return f"/media/{row.content_hash}.jpg"
 
 
 class ObservationEditService:

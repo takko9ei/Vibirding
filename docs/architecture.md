@@ -17,7 +17,7 @@
 **2.1–2.6 和 3.1–3.12 已完成并提交。** 3.12 随 PR #1 合并至 `v2`，合并提交
 `622401d` 是第 4 步复验基线，`5ac62b3` 为已标记的 `v2.0`。v2 遗留项 W1–W7 已随
 `2225360` 提交，发布证据见 [发布候选报告](handover/DEVELOPMENT_STATUS.md)。当前切片为
-**v3 C2**，范围以 [v3 审计 §4 C2](handover/V3_AUDIT_AND_PLAN.md#阶段-c--记录经历与列表)
+**v3 B4**，范围以 [v3 审计 §4 B4](handover/V3_AUDIT_AND_PLAN.md#阶段-b--docker-部署与数据安全)
 和本文第 10 节为准。
 
 **不迁移旧数据。** v1 真实 `data/` 为空；这次是 schema migration，不是数据 migration。
@@ -132,7 +132,7 @@ Vibirding/
 │   │   ├── matching.py                   # 第 2.3 步：只读图文匹配计划
 │   │   ├── assembly.py                   # 第 2.5 步：组装预览并生成未匹配照片草稿
 │   │   ├── batch.py                      # 第 2.4 步：确认后的事务化批量写入
-│   │   ├── media.py                      # 第 3.1 步：哈希、校验、文件保存和去重
+│   │   ├── media.py                      # 第 3.1 步 / B4：媒体保存、去重和可移植定位
 │   │   ├── preview.py                    # 第 3.2 步：读取媒体并编排解析预览流水线
 │   │   ├── observation_query.py            # C1：观测查询条件与调用方适配
 │   │   └── observations.py               # 第 3.4–3.6 步：观测读取、编辑与删除服务
@@ -156,9 +156,11 @@ Vibirding/
 └── scripts/                              # 开发期自检、冒烟与本地维护
     ├── import_ebird_taxonomy.py           # 名录导入及预演
     ├── cleanup_orphan_media.py            # 孤儿媒体预演及清理
+    ├── backup.py                         # B4：手动整包导出 / 恢复
     ├── check_v3_b3_diagnostics.py         # B3：隔离服务故障注入和哨兵扫描
     ├── check_v3_c1_observation_queries.py # 同一合成夹具核对 B3、C1 与 C2 的兼容行为
-    └── check_v3_c2_observation_lists.py   # C2：合成数据及浏览器验收 T-05–T-07
+    ├── check_v3_c2_observation_lists.py   # C2：合成数据及浏览器验收 T-05–T-07
+    └── check_v3_b4_backup.py              # B4：隔离实例和合成数据验收 T-20
 ```
 
 ---
@@ -398,7 +400,7 @@ NULL。`photos` 行代表已经由上传阶段保存到文件系统的媒体元�
 | `db/models.py` | SQLAlchemy ORM 表映射，不能包含 LLM 或 HTTP 行为。 |
 | `db/repository.py` | 执行查询与持久化，把 C1 的共享条件转换为 SQL 谓词；不格式化给模型看的文本。 |
 | `services/taxonomy.py` | 第 2.3/3.7 步：eBird 名录适配/导入、名称映射，以及给 Web 使用的本地名录查询。 |
-| `services/media.py` | 第 3.1 步：流式限制上传大小、校验 JPEG、按 SHA-256 保存，并与 photos 元数据幂等去重。 |
+| `services/media.py` | 第 3.1 步 / B4：流式限制上传大小、校验 JPEG、按 SHA-256 保存并去重，提供磁盘定位、旧路径兼容与对外 URL。 |
 | `services/parse.py` | 第 2.1/2.2 步：文本拆分、照片预处理与草稿构造；解析阶段不写 observations。 |
 | `tools/bird_id.py` | 保留 v1 `run()` 文本工具契约，并提供结构化 `identify()` 给批处理服务复用。 |
 | `services/matching.py` | 第 2.3 步：按 `species_id` 关联图文，只输出可解释的 dry-run 方案。 |
@@ -410,6 +412,7 @@ NULL。`photos` 行代表已经由上传阶段保存到文件系统的媒体元�
 | `api/app.py` | 第 3.1 步起：FastAPI 应用工厂、路由装配、依赖注入和 HTTP 错误映射；不直接嵌入业务 SQL。 |
 | `api/deployment.py` | B1：生产服务工厂，装配同源前端与探针，并在启动阶段执行 Alembic。 |
 | `api/diagnostics.py` | B3：HTTP 关联、固定错误响应、服务日志字段白名单。 |
+| `scripts/backup.py` | B4：在维护锁与同一数据库快照内导出，隔离校验备份并恢复到空目标库。 |
 | `frontend/` | 第 3.9–3.12 步：输入预览确认和记录管理；不重复后端规则。 |
 
 ---
@@ -616,14 +619,15 @@ multipart field: photo
   media 根目录内。
 - `photos.content_hash` 是去重键。同一内容重复上传返回已有 `media_id` 和相同 URL，数据库只
   保留一行，文件系统只保留一份；首次上传返回 201，复用返回 200。
-- 数据库保存文件绝对路径、原始名称、规范 MIME 和实际字节数；3.1 不调用懂鸟，不写候选/
+- B4 起数据库保存相对媒体根的 `<hash>.jpg`、原始名称、规范 MIME 和实际字节数，兼容规则见
+  §6.19；上传不调用懂鸟，不写候选/
   `species_id`，不创建 session 或 observation。
-- 返回 URL 为 `/media/<hash>.jpg`，由 FastAPI 静态文件挂载只读提供。非法 MIME 返回 415，
+- 返回 URL 为 `/media/<hash>.jpg`，由 FastAPI 媒体路由只读提供。非法 MIME 返回 415，
   空文件或伪 JPEG 返回 400，超过上限返回 413；失败不得留下临时文件或 photos 行。
 - 文件系统与 PostgreSQL 无法共享事务：文件写成功而 DB 发生不可恢复错误时可能留下哈希命名
   的孤儿文件，后续清理任务可安全识别；不得声称数据库 rollback 能删除文件。
-- `python scripts/cleanup_orphan_media.py` 递归扫描 `config.MEDIA_DIR`，仅报告路径、字节数和
-  判定理由。所有 `photos` 行都保护其存储路径和根目录内的哈希文件名，包括尚未归属或已
+- `python scripts/cleanup_orphan_media.py` 递归扫描配置的媒体根，默认仅报告路径、字节数和
+  判定理由。所有 `photos` 行都保护第 6.19 节所列路径，包括尚未归属或已
   解除观测关联的照片。仅无引用、距最近内容或元数据变更至少 24 小时的普通文件可列为候选。
 - 显式传 `--apply` 才删除。脚本用 POSIX 目录文件描述符扫描和删除，拒绝符号链接作为根目录，
   跳过子目录和文件中的符号链接及其他特殊文件。删除前重新核对文件身份与时间。
@@ -647,8 +651,8 @@ POST /api/parse
   不能同时为空。一个请求内 `media_ids` 不得重复，结构错误由 FastAPI/Pydantic 返回 422。
 - 所有媒体必须先从 `photos` 表查到，未知 ID 返回 404，并且必须发生在调用 DeepSeek 或懂鸟
   之前。数据库结果重新按请求中的 ID 顺序排列，照片处理顺序不能依赖 SQL 返回顺序。
-- 有非空文本时只调用一次 `TextSplitService.split()`；纯照片请求不调用 LLM。每个媒体 ID 使用
-  数据库中的 `storage_path` 构造 `PhotoInput`，再依次调用 `PhotoPreprocessService`，最后由
+- 有非空文本时只调用一次 `TextSplitService.split()`。纯照片请求不调用 LLM。预览按第 6.19 节
+  定位各媒体原件，用查到的路径构造 `PhotoInput` 交给 `PhotoPreprocessService`，再由
   `ParseAssemblyService` 完成名录解析、图文匹配和未匹配照片自动建草稿。
 - 整个端点同步执行并返回 `job_status="completed"`。单张照片无法读取、未识别或懂鸟失败时，
   沿用 2.2/2.5 语义，以 warning/状态进入成功的 200 预览，不让其他照片或文本草稿丢失。
@@ -905,6 +909,36 @@ GET /api/species?q=<query>&limit=20
 - Repository 用一套 SQL 谓词构造过滤，Web 和 CLI 各自保留排序、数量限制与返回形状。
   Web 服务继续批量读取关联照片。列表调用方为 Web 观察记录页及「记一笔」最近 N 条查询，
   CLI 通过 `Log.query` 复用条件。详情读取沿用 §6.12。对话、经历及生涯清单的接入留给后续切片。
+
+### 6.19 B4 媒体路径与便携备份契约
+
+- 配置 `VIBIRDING_MEDIA_DIR` 可更换媒体根，默认仍为仓库根 `media/`。上传、原图路由、整理、
+  清理与备份共用媒体存储边界。新行的 `storage_path` 等于小写 SHA-256 加 `.jpg`，相对于当前根。
+  查找优先使用当前根的哈希文件。该文件缺失时，仅对历史绝对路径尝试读取常规文件，要求其字节数
+  与 SHA-256 符合照片行。其他相对路径不会按工作目录解析。清理保护当前根下的哈希文件和旧绝对
+  引用。恢复按哈希重建目录，保留照片行的原始路径文本、UUID 及所有关联。Alembic head 仍为 `0004`。
+  `ParsePreviewService` 由调用方传入同一媒体定位器。已登记但找不到原件时，原图返回 404，
+  整理保留该图的失败警告和顺序，不调用识别器读取失效路径。
+- `python scripts/backup.py export <包路径>` 与 `python scripts/backup.py restore <包路径>`
+  读取 `DATABASE_URL` 和同一媒体根。本片使用 PostgreSQL 16 客户端和服务端，备份仅有 `public`
+  应用 schema 的专用 Vibirding 数据库和每条照片行对应的原件。目标自行配置集群角色、授权和表空间。
+- 导出取得现有媒体维护 advisory lock 的排他模式，再开启只读可重复读事务。表计数、照片行与
+  `pg_dump --snapshot` 共用该快照。上传的发布与提交及清理的删除均受同一锁约束；其余数据库
+  写入按快照可见性进入本次或下次备份。媒体目录由应用管理，导出期间禁止带外修改文件与运行迁移。
+  每份原件复制后核验字节数与哈希。全部完成后原子发布加密文件，拒绝覆盖已有输出。
+- 格式 1 为 GnuPG 对未压缩 tar 做 OpenPGP AES-256 对称加密的单文件。tar 包含 PostgreSQL custom
+  dump `database.dump`、`manifest.json` 和各 `media/<hash>.jpg`。manifest 字段为
+  `format_version`（1）、`schema_version`（Alembic revision）、`table_counts`（`alembic_version`、
+  `observations`、`photos`、`sessions`、`species` 的行数）、`dump_sha256`、`photos`（SHA-256
+  到字节数的映射）。口令从终端隐藏输入，经管道传给 GnuPG，关闭口令缓存。只在权限受限的临时
+  工作目录处理明文，命令结束后清理。
+- 恢复首先验密、校验 tar 成员及清单、dump 和每张照片的哈希与大小，以单事务还原到一次性
+  验证库，交叉校验表计数、版本及照片集合。须使用有 `CREATEDB` 权限的角色，只恢复可信来源
+  且 schema 为当前 head 的包。目标须停用 Web 和其他写入者，使用专用空数据库和空媒体根。
+  以目标库所有者执行。校验通过后在目标数据库维护锁内发布原件，再以单事务恢复数据库。
+  明确失败回收本次发布的文件。中断后目标库仍为空时，可用同一包重试，已存在且字节核验一致的
+  包内文件可复用。
+  若提交结果无法确认，保留媒体供核对。坏包、缺件和错误口令不会写入目标库或媒体根。
 
 ## 7. 批量处理与权限流程（第 2 步）
 
@@ -1179,7 +1213,7 @@ S4 的离线自检在零环境变量下运行，针对上传和轮询用例同�
 本文把需求落实为当前契约；如果二者发生冲突，先按需求修正本文，禁止靠对话临时改号。
 `STATUS.md` 只记录本表的执行结果，README 只提供使用说明，二者都不能另立开发顺序。
 
-第 4 步已标记 `v2.0`，v2 遗留项收尾已经提交。当前只执行 **v3 C2**，切片交给 Muse 审查、提交和推送。
+第 4 步已标记 `v2.0`，v2 遗留项收尾已经提交。当前只执行 **v3 B4**，切片交给 Muse 审查、提交和推送。
 
 | 切片 | 状态 / 后续次序 | 只做什么 | 完成与停止条件 |
 | --- | --- | --- | --- |
@@ -1208,7 +1242,8 @@ S4 的离线自检在零环境变量下运行，针对上传和轮询用例同�
 | v3 B1 生产服务形态与 Compose 全栈 | 已提交并推送（`03f5025`） | 同源托管、应用与 PostgreSQL 全栈、空库自动迁移、持久卷、存活及就绪探针。业务行为沿用 v2。 | 双页、离线整理与确认、故障区分、重启保留数据通过；v1 13/13、v2 6/6、API 47/47、前端 28/28 与类型检查、lint、构建全过。`docker build` 和 `docker compose up` 待在有 Docker 的主机上实跑。 |
 | v3 B3 诊断与安全日志 | 已提交并推送（`c54db27`） | §6.17 请求关联 ID、Web/DB/模型/识别四类故障与安全诊断，覆盖 R-22。 | T-22 与 B1 探针和同源专项 40/40，10 个哨兵扫描 8 份输出零命中。v1 13/13、v2 6/6、API 47/47、前端 28/28 与类型检查、lint、构建通过。本机无 Docker，容器和部署网关待验证。 |
 | v3 C1 观测读服务收口 | 已提交并推送（`ba07dc1`） | §6.18 类型化条件、Web 列表接线、CLI 复用谓词，保留 B3 行为。 | B3/C1 对比 Web 25/25、CLI 12/12。v1/v2 eval 13/13、6/6，API 47/47、读取 42/42，前端 28/28、类型检查、lint、构建、三档浏览器及 B1/B3 40/40。[本机验收记录](handover/V3_C1_ACCEPTANCE.md) 留存命令、矩阵与环境差异，真实 `docker compose up` 待有 Docker 的主机补做。 |
-| v3 C2 列表强化 | **本地等价验收通过，待 Muse 审查** | §6.18 游标翻页、规范物种与展示标签组合筛选、§8.9 URL 深链与详情返回。覆盖 R-05–R-07。 | T-05 11/11、T-06 17/17、T-07 6/6，135 个原始 UUID 分 7 页各一次且最旧详情可达。v1/v2 eval 13/13、6/6，API 47/47、读取 42/42，前端 28/28、类型检查、lint、构建、三档浏览器 15/15、B1/B3 40/40，C1 对比 Web 25/25、CLI 12/12。 |
+| v3 C2 列表强化 | 已提交并推送（`ac77dc9`） | §6.18 游标翻页、规范物种与展示标签组合筛选、§8.9 URL 深链与详情返回。覆盖 R-05–R-07。 | T-05 11/11、T-06 17/17、T-07 6/6，135 个原始 UUID 分 7 页各一次且最旧详情可达。v1/v2 eval 13/13、6/6，API 47/47、读取 42/42，前端 28/28、类型检查、lint、构建、三档浏览器 15/15、B1/B3 40/40，C1 对比 Web 25/25、CLI 12/12。 |
+| v3 B4 备份与恢复 | **本地等价验收通过，待 Muse 审查** | §6.19 可换根媒体定位、加密整包导出、隔离校验和空目标恢复。覆盖 R-20。 | T-20 32/32。离线 13/13、6/6，API 47/47、读取 42/42，前端 28/28、类型检查、lint、构建、三档浏览器 15/15，B3 40/40，C1/C2 对比 Web 25/25、CLI 12/12。真实镜像构建和 Compose 验证待补。 |
 
 C2 本机验收通过 `dpkg -x` 解包 PostgreSQL 16.15，以一次性数据目录和仅监听 loopback 的端口
 运行。API 与浏览器使用本地 Uvicorn、Vite、Playwright Chromium、桩与合成数据。B3 另用隔离
@@ -1217,6 +1252,10 @@ PostgreSQL 实例在 Uvicorn 验证构建产物的同源托管与探针。真实
 
 C2 保留 C1 对旧日期文本的比较口径，实测部分非 ISO 文本仍会落入日期范围。Q-06 的历史身份复核
 状态尚无独立字段，C2 按记录已保存的名录关联筛选。
+
+B4 本机用 `dpkg -x` 解包的 PostgreSQL 16.15 启动两个一次性 loopback 实例，在异路径之间做
+合成数据恢复。GnuPG、真实 Uvicorn/Vite/Chromium 和离线识别桩通过专项。真实 provider 调用为 0。
+本机无 Docker，容器命令待在有 Docker 的主机上补做。
 
 ---
 

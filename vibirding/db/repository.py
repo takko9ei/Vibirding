@@ -364,14 +364,13 @@ class PhotoRepository:
         if created is not None:
             return created, True
 
-        existing = self._session.scalar(
-            select(PhotoRow).where(
-                PhotoRow.content_hash == metadata.content_hash
-            )
-        )
+        existing = self.get_by_hash(metadata.content_hash)
         if existing is None:
             raise RuntimeError("photo upsert did not return or find a row")
         return existing, False
+
+    def get_by_hash(self, content_hash: str) -> PhotoRow | None:
+        return self._session.scalar(select(PhotoRow).where(PhotoRow.content_hash == content_hash))
 
     def get_many(self, photo_ids: list[uuid.UUID]) -> dict[uuid.UUID, PhotoRow]:
         """Read existing photos by ID without locking or changing ownership."""

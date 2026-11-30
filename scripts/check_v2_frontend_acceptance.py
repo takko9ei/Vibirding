@@ -35,6 +35,7 @@ from vibirding.schemas import (  # noqa: E402
 from vibirding.services.assembly import ParseAssemblyService  # noqa: E402
 from vibirding.services.matching import DryRunMatchingService  # noqa: E402
 from vibirding.services.parse import PhotoPreprocessService, TextSplitService  # noqa: E402
+from vibirding.services.media import MediaPaths  # noqa: E402
 from vibirding.services.preview import ParsePreviewService  # noqa: E402
 from vibirding.services.taxonomy import TaxonomyService  # noqa: E402
 
@@ -648,6 +649,7 @@ def run_width(browser, width, global_schemas):
                 session_factory=factory, text_splitter=TextSplitService(model),
                 photo_preprocessor=PhotoPreprocessService(recognizer),
                 assembly=ParseAssemblyService(DryRunMatchingService(taxonomy)),
+                media_paths=MediaPaths(media_dir),
             )
             app = create_app(session_factory=factory, media_dir=media_dir, parse_service=parse_service)
             with serve(app, root / "vite.log") as base:

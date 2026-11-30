@@ -83,7 +83,7 @@ flowchart TD
 `alembic upgrade head`（当前 `0004`）。空库会创建四张业务表；已有库只执行待应用的前向迁移。
 `docker compose restart` 保留数据库和媒体卷，普通停机可用 `docker compose down`。
 数据库卷 `vibirding_postgres_data` 和媒体卷 `vibirding_media_data` 保存业务数据。
-镜像内的媒体路径固定为 `/app/media`，沿用现有数据库绝对路径的语义。
+Compose 将媒体卷挂载到 `/app/media`。新照片只记录相对媒体根的哈希文件名。
 
 变量由调用 shell 或 Git 忽略的根目录 `.env` 注入。Compose 只传递应用需要的变量。
 
@@ -150,6 +150,64 @@ LD_LIBRARY_PATH="$pg_root/usr/lib/x86_64-linux-gnu" .venv/bin/python scripts/che
 
 脚本使用合成输入与 provider 桩。当前主机无 Docker，真实容器构建、`docker compose up`
 和部署网关仍待目标环境验证。
+
+### 手动整包备份与换机恢复（B4）
+
+备份包含数据库、笔记原文、登记照片的原始字节和关联。包外只有加密文件。命令使用
+`DATABASE_URL` 和 `VIBIRDING_MEDIA_DIR`，媒体根未配置时使用仓库的 `media/`。
+在源码环境中把 PostgreSQL 16 的 `pg_dump`、`pg_restore` 和 GnuPG 的 `gpg`、`gpgconf`
+加入 `PATH`。运行命令时还需要一个可隐藏输入的交互终端。
+以下两条命令分别在源环境和目标环境中执行。
+
+```bash
+.venv/bin/python scripts/backup.py export /path/to/backup/vibirding.tar.gpg
+.venv/bin/python scripts/backup.py restore /path/to/backup/vibirding.tar.gpg
+```
+
+导出可在 Web 运行时执行。它持有媒体维护锁，等待正在提交的上传，期间新的上传发布和清理会等待。
+数据库清单和 dump 读取同一快照。请暂停数据库迁移，以及任何直接修改媒体目录的操作。
+将输出放在媒体根以外有写权限的目录。已有同名文件会保留。
+导出目录与目标媒体卷需支持硬链接和目录同步，以发布完整文件。
+
+恢复请在换机或隔离环境使用一套新的、尚未执行迁移的空 PostgreSQL 16 数据库与空媒体根。
+使用目标数据库所有者执行恢复。该角色需要 `CREATEDB` 权限和对同实例 `postgres` 数据库的
+连接权限，以建立并清理验证库。
+运行前停用目标 Web、CLI 写入、清理及其他操作该库和媒体卷的进程。用运行 Web 服务的系统账号
+执行恢复，以便服务读取恢复出的原件。媒体根的父目录须已存在。
+使用可信来源、与当前 Alembic head 兼容的包。恢复完成后启动指向目标库和新媒体根的服务，
+通过 `/readyz`、观测详情和原图核对结果。换根时保留旧照片行，系统先查新根下以哈希命名的原件，
+找不到时才尝试核验历史绝对路径。
+
+Compose 运行方式如下。导出在源主机运行。恢复在新主机或独立 Compose 项目执行，先仅启动
+PostgreSQL 并使用未初始化的数据库和媒体卷。以下示例依赖重建后的 B4 镜像和一个已经存在的
+宿主机备份目录。该目录需授权容器 UID/GID `10001` 写入导出文件，并能读取待恢复的文件。
+
+```bash
+backup_dir=/absolute/path/to/private/backup-directory
+docker compose run --rm -v "$backup_dir:/backups" app \
+  python scripts/backup.py export /backups/vibirding.tar.gpg
+
+docker compose up -d --wait postgres
+docker compose run --rm --no-deps -v "$backup_dir:/backups:ro" app \
+  python scripts/backup.py restore /backups/vibirding.tar.gpg
+docker compose up -d app
+```
+
+导出输入两次口令，恢复输入一次。口令只在终端隐藏输入并经管道传给 GnuPG。将口令存到自己选用的
+密码管理器是一个保管办法。换机时从选定的保管处取回对应包的口令。**如果遗失口令，该包无法恢复。**
+GnuPG 提供标准 OpenPGP AES-256 对称加密和完整性校验。本地与镜像使用相同工具和包格式。
+操作期间用 `TMPDIR`（默认系统临时目录）下权限受限的目录存放明文和工作文件，需为 dump、
+原件及归档预留空间。恢复还需要 PostgreSQL 验证库及目标库的空间。
+
+口令错误、缺件、哈希不符、版本不符或目标已有业务数据时，命令退出非零。先核对口令、包来源、
+版本及目标设置，再重试；损坏包应换用另一份经验证的副本。目标恢复事务明确失败时，命令回收本次
+新发布的原件。若进程中断，保持目标停用并核验数据库。目标仍为空时，可用同一包重试，匹配的
+已发布原件会复用。如果硬中断在媒体根遗留 `.restore-*` 临时文件，确认恢复进程已停且目标库为空后，
+移出这些临时文件再重试。提交结果无法确认时保留媒体，核对目标版本、表计数和原图后再启动服务。
+
+B4 的本机演练使用两个从缓存 Debian 包解出的 PostgreSQL 16.15 loopback 实例、GnuPG、合成笔记
+及 JPEG、真实 Uvicorn/Vite/Chromium 和离线识别桩。真实 provider 调用为 0。本机无 Docker，
+镜像构建、`docker compose up` 及上述容器命令待在有 Docker 的主机实跑。
 
 ### 源码开发
 
