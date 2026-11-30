@@ -1,6 +1,6 @@
-# Vibirding v2 · 架构设计文档
+# Vibirding · 架构设计文档
 
-> 本文档是 v2 后续开发的**唯一事实来源**。开始任何实现前，先阅读本文、
+> 本文档是 Vibirding 开发的**唯一事实来源**。开始任何实现前，先阅读本文、
 > `docs/SNAPSHOT-v1.md` 和 `docs/v2-requirements.md`；发生结构或契约变化时，
 > 先修改本文，再修改代码。
 >
@@ -15,9 +15,10 @@
 已经替换 JSONL 持久化，并保留 v1 单条 CLI、工具契约与离线 eval 基线。
 
 **2.1–2.6 和 3.1–3.12 已完成并提交。** 3.12 随 PR #1 合并至 `v2`，合并提交
-`622401d` 是第 4 步复验基线，`5ac62b3` 为已标记的 `v2.0`。**当前为 v2 遗留项收尾切片。**
-在 `codex/v2-wrapup` 逐项处理 W1–W7，跑完离线验收后把工作区交给 Muse 审查和提交。发布证据与残余缺口见
-[发布候选报告](handover/DEVELOPMENT_STATUS.md)。
+`622401d` 是第 4 步复验基线，`5ac62b3` 为已标记的 `v2.0`。v2 遗留项 W1–W7 已随
+`2225360` 提交，发布证据见 [发布候选报告](handover/DEVELOPMENT_STATUS.md)。当前切片为
+**v3 B1**，范围以 [v3 审计 §4 B1](handover/V3_AUDIT_AND_PLAN.md#阶段-b--docker-部署与数据安全)
+和本文第 10 节为准。
 
 **不迁移旧数据。** v1 真实 `data/` 为空；这次是 schema migration，不是数据 migration。
 
@@ -92,7 +93,7 @@ FastAPI、React 输入页与记录管理页、记录编辑/删除、批量预览
 
 ## 3. 目标目录结构
 
-以下是 v2 完成态。行内切片编号标明各模块的引入阶段。
+以下是 v2 完成态和 B1 的部署增量。行内切片编号标明各模块的引入阶段。
 
 ```text
 Vibirding/
@@ -100,7 +101,9 @@ Vibirding/
 ├── DECISIONS.md
 ├── README.md
 ├── requirements.txt
-├── docker-compose.yml                    # 第 1 步：本地 PostgreSQL
+├── Dockerfile                            # B1：构建前端与 Python 运行镜像
+├── .dockerignore                         # B1：限制镜像构建上下文
+├── docker-compose.yml                    # 第 1 步本地 PostgreSQL；B1 加入应用服务
 ├── alembic.ini                           # 第 1 步：Alembic 配置
 ├── .env.example                          # 增加 DATABASE_URL 等非敏感占位
 ├── docs/
@@ -133,7 +136,8 @@ Vibirding/
 │   │   ├── preview.py                    # 第 3.2 步：读取媒体并编排解析预览流水线
 │   │   └── observations.py               # 第 3.4–3.6 步：观测读取、编辑与删除服务
 │   └── api/
-│       └── app.py                        # 第 3.1–3.7 步：FastAPI 工厂和当前 HTTP 路由
+│       ├── app.py                        # 第 3.1–3.7 步：FastAPI 工厂和当前 HTTP 路由
+│       └── deployment.py                 # B1：服务入口、启动迁移、探针与前端托管
 ├── frontend/                             # 第 3.9 步起：Vite + React + TypeScript
 │   ├── src/
 │   │   ├── api/                          # HTTP client 与公开 API 类型
@@ -398,6 +402,7 @@ NULL。`photos` 行代表已经由上传阶段保存到文件系统的媒体元�
 | `services/preview.py` | 第 3.2 步：校验并读取 `media_ids`，按请求顺序构造照片输入，编排拆分、识别和预览组装；只读数据库。 |
 | `services/observations.py` | 第 3.4–3.6 步：构造观测安全读模型，并在事务内执行单条编辑或删除。 |
 | `api/app.py` | 第 3.1 步起：FastAPI 应用工厂、路由装配、依赖注入和 HTTP 错误映射；不直接嵌入业务 SQL。 |
+| `api/deployment.py` | B1：生产服务工厂，装配同源前端与探针，并在启动阶段执行 Alembic。 |
 | `frontend/` | 第 3.9–3.12 步：输入预览确认和记录管理；不重复后端规则。 |
 
 ---
@@ -792,6 +797,33 @@ GET /api/species?q=<query>&limit=20
 - 查询直接在 PostgreSQL 完成过滤和 limit，不把 11,167 条名录全部加载进应用内存；不调用
   LLM/懂鸟/eBird 网络，不修改名录或任何其他业务表。
 
+### 6.16 B1 生产服务与探针契约
+
+- `vibirding.api.deployment:create_service_app` 是 Uvicorn 生产服务工厂。它要求已构建的
+  `frontend/dist`，在 `/`、`/observations` 提供 `index.html`，在 `/assets/` 提供构建资源。
+  `/api/`、`/media/` 和文档仍由原路由处理。缺失资源和其他未注册路径返回原生 HTTP 404。
+  Vite 开发模式继续使用 `api.app:create_app` 与现有代理；该业务工厂支持可选 lifespan 注入。
+- 生产服务在接收 HTTP 请求前，对 `DATABASE_URL` 指向的库运行 `alembic upgrade head`。
+  迁移与 PostgreSQL 事务级 advisory lock 共用同一连接和事务，串行化该入口的并发启动。
+  空库建表，旧版库前向升级，到达 head 的库可重复启动。head 取自镜像内的迁移脚本（当前 `0004`）。
+- `GET /healthz` 返回 `200 {"status":"alive"}`，无需访问 PostgreSQL。
+  `GET /readyz` 读取 PostgreSQL 中的 Alembic 版本，返回 `status`、`db_revisions`、
+  `expected_revision`、`build_type`、`build_sha`。当前版本恰为 head 时，返回 `200` 与
+  `status="ready"`；连接或查询失败时返回 `503` 与 `status="db_unavailable"`、
+  `db_revisions=null`；版本不匹配时返回 `503` 与 `status="migration_not_at_head"`。
+  探针禁止缓存，独立于业务 OpenAPI。
+- 镜像通过 `VIBIRDING_BUILD_SHA` 构建参数注入实际提交 SHA，并作为运行环境变量读取。
+  提供 SHA 时 `build_type="release"`；未提供时 `build_type="development"` 且
+  `build_sha=null`。运行过程无 Git 依赖。
+- 无 HTTP 响应时通过进程或容器状态识别应用尚未监听，再看启动日志定位原因。启动时无法连接
+  PostgreSQL 会记录 `status=db_unavailable`，已经连接但迁移或版本校验失败会记录
+  `status=migration_failed`，两者都终止启动。成功启动后遇到 DB 故障，存活探针仍为 200，
+  就绪探针报告 503。浏览器沿用列表加载失败和重试提示。
+- Compose 根据 PostgreSQL TCP 健康状态启动 `app`，再使用 `/readyz` 检查应用健康。
+  复用 `vibirding_postgres_data`，新增 `vibirding_media_data` 挂载在镜像固定的 `/app/media`。
+  应用以固定非 root UID/GID `10001` 运行，卷内文件可跨镜像构建继续访问。应用端口默认绑定
+  宿主机 loopback。凭证通过环境变量注入，变量用法见 [README](../README.md)。
+
 ---
 
 ## 7. 批量处理与权限流程（第 2 步）
@@ -1057,8 +1089,7 @@ S4 的离线自检在零环境变量下运行，针对上传和轮询用例同�
 本文把需求落实为当前契约；如果二者发生冲突，先按需求修正本文，禁止靠对话临时改号。
 `STATUS.md` 只记录本表的执行结果，README 只提供使用说明，二者都不能另立开发顺序。
 
-第 4 步已标记 `v2.0`，当前只执行 **v2 遗留项收尾切片**。切片内按 W1–W7 顺序逐项复现、
-修复与验证，统一交给 Muse 审查和提交。
+第 4 步已标记 `v2.0`，v2 遗留项收尾已经提交。当前只执行 **v3 B1**，切片交给 Muse 审查、提交和推送。
 
 | 切片 | 状态 / 后续次序 | 只做什么 | 完成与停止条件 |
 | --- | --- | --- | --- |
@@ -1083,7 +1114,8 @@ S4 的离线自检在零环境变量下运行，针对上传和轮询用例同�
 | 3.11 React 管理流程 | 已完成并提交（`c5d3dbc`） | 接入筛选、列表、详情、物种联想、编辑和二次确认删除。 | 空态/失败/编辑/删除与媒体展示可用。 |
 | 3.12 前端总体验收 | 已合并（PR #1，`622401d`） | 两页真实联调、键盘/触控/响应式验收，修复可复现的状态问题，并补齐 §8.3 最近 N 条只读查询。 | 真实浏览器核心流程通过，1024/736/360px 无页面横向溢出。前端 25/25、离线 13/13 与 6/6、API 37/37。 |
 | 4 v2 收尾发布 | 已完成（`5ac62b3`，`v2.0`） | 同步文档、运行完整离线回归、核查 Git 卫生并记录缺口。 | [发布候选报告](handover/DEVELOPMENT_STATUS.md) 留存命令、结果和待决处置。 |
-| v2 遗留项收尾 | **工作区复验通过，待 Muse 审查** | W1 品牌与帮助、W2 视觉验收、W3 写入重试与编辑冲突、W4 名录预演、W5 媒体清理、W6 S4 离线自检、W7 Git 忽略。 | 逐项留存复现和修复证据，全量离线回归通过，工作区交 Muse 审查。 |
+| v2 遗留项收尾 | 已完成并提交（`2225360`） | W1 品牌与帮助、W2 视觉验收、W3 写入重试与编辑冲突、W4 名录预演、W5 媒体清理、W6 S4 离线自检、W7 Git 忽略。 | 逐项留存复现和修复证据，全量离线回归通过。 |
+| v3 B1 生产服务形态与 Compose 全栈 | **本地等价验收通过，待 Muse 审查** | 同源托管、应用与 PostgreSQL 全栈、空库自动迁移、持久卷、存活及就绪探针。业务行为沿用 v2。 | 双页、离线整理与确认、故障区分、重启保留数据通过；v1 13/13、v2 6/6、API 47/47、前端 28/28 与类型检查、lint、构建全过。`docker build` 和 `docker compose up` 待在有 Docker 的主机上实跑。 |
 
 ---
 
