@@ -2,6 +2,7 @@ import { createUuid, isRequestId, requestIdHeader } from './requestId.ts'
 import type {
   BatchWriteResult,
   LifeListResponse,
+  LifeListReviewRequest,
   LifeListSpeciesResponse,
   MediaUploadResponse,
   ObservationCreateRequest,
@@ -119,6 +120,14 @@ export const apiClient = {
 
   getLifeList(signal: AbortSignal): Promise<LifeListResponse> {
     return request('/api/life-list', { signal })
+  },
+
+  confirmLifeListReview(input: LifeListReviewRequest): Promise<{ confirmed_count: number }> {
+    return request('/api/life-list/review/confirm', {
+      method: 'POST',
+      signal: AbortSignal.timeout(30_000),
+      ...jsonBody(input),
+    })
   },
 
   getLifeListSpecies(speciesId: UUID, signal: AbortSignal): Promise<LifeListSpeciesResponse> {

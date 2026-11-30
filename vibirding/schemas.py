@@ -450,10 +450,42 @@ class LifeListSpecies(BaseModel):
     last_seen: LifeListObservation | None
 
 
+class LifeListReviewTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    observation_id: UUID
+    version: int = Field(ge=1, strict=True)
+
+
+class LifeListReviewGroup(BaseModel):
+    species_id: UUID | None
+    species_label: str
+    observation_count: int
+    observations: list[LifeListReviewTarget]
+
+
+class LifeListReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    species_id: UUID
+    observations: list[LifeListReviewTarget] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def require_unique_observations(self) -> "LifeListReviewRequest":
+        if len({target.observation_id for target in self.observations}) != len(self.observations):
+            raise ValueError("observation IDs must be unique")
+        return self
+
+
+class LifeListReviewResult(BaseModel):
+    confirmed_count: int
+
+
 class LifeListResponse(BaseModel):
     species_count: int
     items: list[LifeListSpecies]
     pending_review: list[LifeListObservation]
+    pending_review_groups: list[LifeListReviewGroup]
     unmapped: list[LifeListObservation]
     unknown_dates: list[LifeListObservation]
 

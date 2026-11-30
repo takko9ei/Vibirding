@@ -31,6 +31,8 @@ from ..schemas import (
     ConfirmedBatch,
     DraftObservation,
     LifeListResponse,
+    LifeListReviewRequest,
+    LifeListReviewResult,
     LifeListSpeciesResponse,
     MediaUploadResponse,
     ObservationCreateRequest,
@@ -49,7 +51,7 @@ from ..services.batch import (
     BatchTokenConflictError,
     BatchWriteService,
 )
-from ..services.life_list import LifeListService, LifeListSpeciesNotFoundError
+from ..services.life_list import LifeListReviewConflictError, LifeListService, LifeListSpeciesNotFoundError
 from ..services.matching import DryRunMatchingService
 from ..services.media import (
     MediaPaths,
@@ -328,6 +330,17 @@ def create_app(
     @app.get("/api/life-list", response_model=LifeListResponse)
     def list_life_list() -> LifeListResponse:
         return life_list.list_species()
+
+    @app.post(
+        "/api/life-list/review/confirm",
+        response_model=LifeListReviewResult,
+        responses={status.HTTP_409_CONFLICT: {"description": "Review targets changed"}},
+    )
+    def confirm_life_list_review(request: LifeListReviewRequest) -> LifeListReviewResult:
+        try:
+            return life_list.confirm_review(request)
+        except LifeListReviewConflictError:
+            raise RequestProblem(409, "待复核记录或物种已变化，请刷新清单后重试。") from None
 
     @app.get(
         "/api/life-list/{species_id}",

@@ -17,10 +17,9 @@
 **2.1–2.6 和 3.1–3.12 已完成并提交。** 3.12 随 PR #1 合并至 `v2`，合并提交
 `622401d` 是第 4 步复验基线，`5ac62b3` 为已标记的 `v2.0`。v2 遗留项 W1–W7 已随
 `2225360` 提交，发布证据见 [发布候选报告](handover/DEVELOPMENT_STATUS.md)。当前切片为
-**v3 D3**，范围以 [v3 审计 §4 D3](handover/V3_AUDIT_AND_PLAN.md#阶段-d--对话管理生涯清单与照片)
-和本文第 10 节为准。
+**v3 D3 回填与复核**，基于 `a350332`，范围以本文 §6.20 和第 10 节为准。
 
-v1 真实 `data/` 为空，不导入 v1 文件。D3 仅对 PostgreSQL 历史行设置身份状态。
+v1 真实 `data/` 为空，不导入 v1 文件。D3 的回填与复核使用 PostgreSQL 中已有的身份状态。
 
 ---
 
@@ -136,7 +135,7 @@ Vibirding/
 │   │   ├── media.py                      # 第 3.1 步 / B4：媒体保存、去重和可移植定位
 │   │   ├── preview.py                    # 第 3.2 步：读取媒体并编排解析预览流水线
 │   │   ├── observation_query.py            # C1：观测查询条件与调用方适配
-│   │   ├── life_list.py                  # D3：生涯清单及按种钻取
+│   │   ├── life_list.py                  # D3：生涯清单、按种钻取及身份回填与复核
 │   │   └── observations.py               # 第 3.4–3.6 步：观测读取、编辑与删除服务
 │   └── api/
 │       ├── app.py                        # 第 3.1–3.7 步：FastAPI 工厂和当前 HTTP 路由
@@ -163,7 +162,9 @@ Vibirding/
     ├── check_v3_c1_observation_queries.py # 同一合成夹具核对 B3、C1 与 C2 的兼容行为
     ├── check_v3_c2_observation_lists.py   # C2：合成数据及浏览器验收 T-05–T-07
     ├── check_v3_b4_backup.py              # B4：隔离实例和合成数据验收 T-20
-    └── check_v3_d3_life_list.py           # D3：迁移、T-15/T-16 与浏览器验收
+    ├── check_v3_d3_life_list.py           # D3：迁移、T-15/T-16 与浏览器验收
+    ├── backfill_observation_identity.py  # D3 追加：本地预演与显式应用
+    └── check_v3_d3_identity_review.py     # D3 追加：隔离库回填、复核及浏览器验收
 ```
 
 ---
@@ -953,8 +954,13 @@ GET /api/species?q=<query>&limit=20
   UUID 关联，沿用 `(taxonomy_source, taxonomy_key)` 导入键；D3 无在线名录调用、名录版本登记
   机制或合并/拆分操作。未来的合并/拆分须留人工处理记录。
 - `0005` 暂行回填：已有 `species_id` 的行设为 `pending_review`，空 ID 行设为 `unmapped`。
-  历史标签 `species`、UUID、原文及关联原样保留。**回填条件待用户批准**，须经样例验证后
-  另行实施。D3 包含状态展示，人工复核流程和回填工具留待后续。
+  历史标签 `species`、UUID、原文及关联原样保留。追加切片沿用 `0005`，无 schema 迁移。
+- 按 2026-11-30 定稿，`python scripts/backfill_observation_identity.py` 从 `DATABASE_URL`
+  读取数据库，默认只读预演。仅 `identity_status=pending_review`、关联确认批次
+  （`session_id` 非空，外键指向 `sessions`）且 `species_id` 可在 `species` 解析的行可回填。
+  预演与实际应用均输出候选或实际转正的总数，以及按规范中文名和物种 UUID 的物种条数。
+  显式 `--apply` 才加锁重算候选，并在同一事务内将状态置为 `confirmed`、版本递增一次。
+  按 `species_id` 解析时不用 `unresolved_species_id` 作为替代。其余记录保持原状态。
 - 明确确认的新批次：提交非空 ID 且当前名录有该行时为 `confirmed`，展示标签仍来自草稿。
   提交 ID 找不到时为 `pending_review`，保留提交 UUID 于 `unresolved_species_id`，外键
   `species_id` 留空。无提交 ID 时为 `unmapped`；v1 单条写入无规范 ID，沿用此默认值。
@@ -971,7 +977,8 @@ GET /api/species?q=<query>&limit=20
 - 身份与日期是独立维度。`pending_review`、`unmapped` 记录分别列出，均不参与种数和
   首见/最近。缺日期或非法日期的记录另行列出，含有效成员和非成员。成员仍计种并保留在
   按种钻取，但不参与首见/最近。仅有未知日期的种的两项时间统计均为 `null`。
-- `GET /api/life-list` 返回 `{species_count, items, pending_review, unmapped, unknown_dates}`。
+- `GET /api/life-list` 返回
+  `{species_count, items, pending_review, pending_review_groups, unmapped, unknown_dates}`。
   `items` 元素含 `species_id, canonical_chinese_name, scientific_name, observation_count,
   first_seen, last_seen`，首见/最近为观测摘要或 `null`。三个未知分组按插入序号降序。
   `GET /api/life-list/{species_id}` 返回 `{species, observations}`，`species` 与清单同形，
@@ -979,10 +986,23 @@ GET /api/species?q=<query>&limit=20
   D3 观测摘要含 `observation_id, species_id, species_label, place, obs_date, timestamp,
   identity_status, unresolved_species_id, date_issue`，日期原因值为 `missing`、`invalid`
   或 `null`。C1/C2 原 API 响应与日期过滤契约保留。
+- 清单响应新增 `pending_review_groups`，保留原 `pending_review` 摘要列表。每组含
+  `{species_id, species_label, observation_count, observations: [{observation_id, version}]}`。
+  同一可解析 `species_id` 的记录归为一组，使用名录规范中文名。未解析组的 `species_id`
+  为 `null`，按原展示标签和保留的提交 UUID 分组，缺标签时使用「未填写物种标签」。
+  组按展示名升序，同名组及组内记录沿用原待复核列表的先后顺序。
+- `POST /api/life-list/review/confirm` 接收 `{species_id, observations: [{observation_id, version}]}`，
+  成功返回 `200 {confirmed_count}`，值为本次转正的条数。一次请求可提交整组可解析种或其中单条，
+  针对提交时看到的记录集合确认。UUID、严格正整数版本、非空数组、唯一观测 ID 和字段校验
+  失败返回 422。服务沿用 §6.13 的事务、行锁和版本纪律，锁定名录键与目标观测，逐条核对仍是
+  该物种的 `pending_review` 且版本一致，整组通过后只改身份状态和版本。名录或观测缺失、
+  关联或状态变化、版本冲突均返回 409，整组回滚。同物种已为 `confirmed` 且版本等于请求版本
+  加一的目标可安全重放，无重复写入。未解析组继续展示，可通过既有观测编辑选择本地名录物种后复核。
 - Web `/life-list` 展示清单及三个未知分组，`?species_id=<UUID>` 打开钻取并可直接访问。
   Vite 开发与 B1 同源服务均托管该路径。
   返回链接保留 `species_id` 并加 `view=list`，定位到原种项；浏览器返回也恢复原种项。
   每条观测链接到 §8.9 的 `/observations?observation_id=<UUID>`。
+  待复核区按上述分组显示名称和条数，可解析组提供整组确认，成功后重新读取清单。
 - B4 格式 1 的包仍要求版本与恢复程序匹配。升级旧 `0004` 包时，用 B4 基线 `1821d36`
   的恢复工具还原到空数据库及媒体根，在启动 D3 前对恢复库运行 D3 的 `alembic upgrade head`。
   D3 的导出与恢复在 `0005` 下继续使用格式 1。
@@ -1262,7 +1282,7 @@ S4 的离线自检在零环境变量下运行，针对上传和轮询用例同�
 本文把需求落实为当前契约；如果二者发生冲突，先按需求修正本文，禁止靠对话临时改号。
 `STATUS.md` 只记录本表的执行结果，README 只提供使用说明，二者都不能另立开发顺序。
 
-第 4 步已标记 `v2.0`，v2 遗留项收尾已经提交。当前只执行 **v3 D3**，切片交给 Muse 审查、提交和推送。
+第 4 步已标记 `v2.0`，v2 遗留项收尾已经提交。当前只执行 **v3 D3 回填与复核**，切片交给 Muse 审查、提交和推送。
 
 | 切片 | 状态 / 后续次序 | 只做什么 | 完成与停止条件 |
 | --- | --- | --- | --- |
@@ -1294,6 +1314,7 @@ S4 的离线自检在零环境变量下运行，针对上传和轮询用例同�
 | v3 C2 列表强化 | 已提交并推送（`ac77dc9`） | §6.18 游标翻页、规范物种与展示标签组合筛选、§8.9 URL 深链与详情返回。覆盖 R-05–R-07。 | T-05 11/11、T-06 17/17、T-07 6/6，135 个原始 UUID 分 7 页各一次且最旧详情可达。v1/v2 eval 13/13、6/6，API 47/47、读取 42/42，前端 28/28、类型检查、lint、构建、三档浏览器 15/15、B1/B3 40/40，C1 对比 Web 25/25、CLI 12/12。 |
 | v3 B4 备份与恢复 | 已提交并推送（`1821d36`） | §6.19 可换根媒体定位、加密整包导出、隔离校验和空目标恢复。覆盖 R-20。 | T-20 32/32。离线 13/13、6/6，API 47/47、读取 42/42，前端 28/28、类型检查、lint、构建、三档浏览器 15/15，B3 40/40，C1/C2 对比 Web 25/25、CLI 12/12。真实镜像构建和 Compose 验证待补。 |
 | v3 D3 生涯清单 | **本地等价验收通过，待 Muse 审查** | §6.20 身份状态和暂行回填、规范 ID 聚合、日期口径、未知分组与深链。覆盖 R-15、R-16。 | T-15 8/8、T-16 11/11、旧包恢复升级与回滚 5/5。v1/v2 eval 13/13、6/6，API 47/47、读取 42/42，迁移 36/36，前端 28/28、类型检查、lint、构建、三档浏览器 15/15，B3 40/40，C1/C2 对比 Web 25/25、CLI 12/12，C2 T-05 11/11、T-06 17/17、T-07 6/6，B4 T-20 32/32。 |
+| v3 D3 回填与复核 | **本地验收通过，待 Muse 审查** | §6.20 来源分档、显式回填工具、待复核分组和批量确认。 | 隔离库回填 9/9、复核 8/8、三档浏览器复核 3/3。v1/v2 eval 13/13、6/6，API 47/47，T-15 8/8、T-16 11/11、旧包恢复升级与回滚 5/5，前端 28/28、类型检查、lint、构建及三档浏览器总验收 15/15。 |
 
 C2 本机验收通过 `dpkg -x` 解包 PostgreSQL 16.15，以一次性数据目录和仅监听 loopback 的端口
 运行。API 与浏览器使用本地 Uvicorn、Vite、Playwright Chromium、桩与合成数据。B3 另用隔离
