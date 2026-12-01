@@ -25,7 +25,6 @@ export function WriteResultPanel({ result, drafts, onReset, children, resetDisab
         {state === 'completed' ? '✓' : state === 'partial' ? '!' : '×'}
       </span>
       <div>
-        <p className="eyebrow">WRITE RESULT</p>
         <h3>{title}</h3>
         <p>
           成功 {result.created.length} 条，失败 {result.failed.length} 条。批次编号：

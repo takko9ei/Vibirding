@@ -241,10 +241,9 @@ export function ObservationsPage({ client = apiClient }: ObservationsPageProps) 
     <section className="workspace" aria-labelledby="observations-title">
       <div className="page-heading page-heading--records">
         <div>
-          <p className="eyebrow">FIELD ARCHIVE / 02</p>
           <h1 id="observations-title" tabIndex={-1}>观察记录</h1>
         </div>
-        <Link className="button button--compact" to="/">＋ 记一笔</Link>
+        <Link className="button" to="/">＋ 记一笔</Link>
       </div>
 
       <ObservationFilters
@@ -274,10 +273,9 @@ export function ObservationsPage({ client = apiClient }: ObservationsPageProps) 
         <section className="panel records-panel" aria-labelledby="list-title">
           <div className="panel__heading">
             <div>
-              <p className="eyebrow">RECENT SIGHTINGS</p>
               <h2 id="list-title" tabIndex={-1}>{filtered ? '筛选结果' : '最近记录'}</h2>
             </div>
-            <span className="count-badge count-badge--purple">
+            <span className="count-badge">
               {listLoading && items.length > 0 ? '更新中…' : `${items.length} 条`}
             </span>
           </div>

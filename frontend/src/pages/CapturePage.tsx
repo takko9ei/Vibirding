@@ -495,10 +495,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
   return (
     <section className="workspace" aria-labelledby="capture-title">
       <div className="page-heading">
-        <div>
-          <p className="eyebrow">FIELD NOTE / 01</p>
-          <h1 id="capture-title">记下刚才看到的鸟</h1>
-        </div>
+        <h1 id="capture-title">记下刚才看到的鸟</h1>
         <ol className="steps" aria-label="记录步骤">
           {steps.map((step, index) => (
             <li
@@ -514,13 +511,9 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
       </div>
 
       <div className="capture-grid">
-        <section className="panel panel--yellow note-panel" aria-labelledby="note-title">
+        <section className="panel note-panel" aria-labelledby="note-title">
           <div className="panel__heading">
-            <div>
-              <p className="eyebrow">RAW NOTE</p>
-              <h2 id="note-title">今天看到了什么？</h2>
-            </div>
-            <span className="number-stamp">01</span>
+            <h2 id="note-title">今天看到了什么？</h2>
           </div>
 
           <NoteEditor
@@ -561,47 +554,46 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
             <p className="warning-box" role="status">浏览器无法更新备忘恢复副本。原文仍在当前页面。</p>
           )}
 
-          {phase !== 'result' && !memoDate && !sourceLocked && !recovery && (
-            <button className="button button--primary" disabled={!canParse} onClick={() => void parseInput()} type="button">
-              {queryLimit !== null
-                ? recentQuery?.status === 'loading' ? '正在查询…' : '查询最近记录'
-                : phase === 'parsing'
-                ? '正在智能整理…'
-                : drafts.length > 0
-                  ? '重新整理观察笔记'
-                  : '整理观察笔记'}
-              {phase !== 'parsing' && <span aria-hidden="true">→</span>}
-            </button>
-          )}
-          {phase !== 'result' && queryLimit === null && !sourceLocked && !recovery && (text.trim() || memoDate) && (
-            <button
-              className={`button button--${tripAttachments ? 'primary' : 'secondary'}`}
-              disabled={!canParse || !text.trim()}
-              onClick={() => void parseInput('quick_memo')}
-              type="button"
-            >
-              {phase === 'parsing' && memoDate ? '正在整理快速备忘…'
-                : memoDate ? '重新整理快速备忘' : '整理快速备忘'}
-            </button>
-          )}
-          {phase !== 'result' && queryLimit === null && !sourceLocked && !recovery && (text.trim() || memoDate) && (
-            <button
-              className={`button button--${reviewPreview ? 'primary' : 'secondary'}`}
-              disabled={!canParse || !text.trim()}
-              onClick={() => void parseInput('memo_review')}
-              type="button"
-            >
-              {reviewPreview ? '重新整理备忘并核对来源' : '整理备忘并核对来源'}
-            </button>
-          )}
+          <div className="capture-actions">
+            {phase !== 'result' && !memoDate && !sourceLocked && !recovery && (
+              <button className="button button--primary" disabled={!canParse} onClick={() => void parseInput()} type="button">
+                {queryLimit !== null
+                  ? recentQuery?.status === 'loading' ? '正在查询…' : '查询最近记录'
+                  : phase === 'parsing'
+                  ? '正在智能整理…'
+                  : drafts.length > 0
+                    ? '重新整理观察笔记'
+                    : '整理观察笔记'}
+                {phase !== 'parsing' && <span aria-hidden="true">→</span>}
+              </button>
+            )}
+            {phase !== 'result' && queryLimit === null && !sourceLocked && !recovery && (text.trim() || memoDate) && (
+              <button
+                className={`button button--${tripAttachments ? 'primary' : 'secondary'}`}
+                disabled={!canParse || !text.trim()}
+                onClick={() => void parseInput('quick_memo')}
+                type="button"
+              >
+                {phase === 'parsing' && memoDate ? '正在整理快速备忘…'
+                  : memoDate ? '重新整理快速备忘' : '整理快速备忘'}
+              </button>
+            )}
+            {phase !== 'result' && queryLimit === null && !sourceLocked && !recovery && (text.trim() || memoDate) && (
+              <button
+                className={`button button--${reviewPreview ? 'primary' : 'secondary'}`}
+                disabled={!canParse || !text.trim()}
+                onClick={() => void parseInput('memo_review')}
+                type="button"
+              >
+                {reviewPreview ? '重新整理备忘并核对来源' : '整理备忘并核对来源'}
+              </button>
+            )}
+          </div>
         </section>
 
         <section className="panel preview-panel" aria-labelledby="preview-title">
           <div className="panel__heading">
-            <div>
-              <p className="eyebrow">PREVIEW</p>
-              <h2 id="preview-title">{recentQuery ? '最近记录' : '确认观察记录'}</h2>
-            </div>
+            <h2 id="preview-title">{recentQuery ? '最近记录' : '确认观察记录'}</h2>
             {!recentQuery && <span className="count-badge">{drafts.length} 条草稿</span>}
           </div>
 
@@ -807,14 +799,8 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
             </div>
           ) : (
             <div className="empty-state">
-              <span className="empty-state__mark" aria-hidden="true">✦</span>
               <h3>整理结果会出现在这里</h3>
               <p>写下地点、鸟种、数量或行为，也可以只放照片。</p>
-              <div className="empty-state__tags" aria-hidden="true">
-                <span>文字拆分</span>
-                <span>照片匹配</span>
-                <span>确认后写入</span>
-              </div>
             </div>
           )}
         </section>

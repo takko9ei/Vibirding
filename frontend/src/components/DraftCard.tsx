@@ -39,10 +39,7 @@ export function DraftCard({ draft, index, photos, disabled, onChange, tripAttach
     <article className="draft-card">
       <header className="draft-card__header">
         <span className="draft-card__number">{String(index + 1).padStart(2, '0')}</span>
-        <div>
-          <p className="eyebrow">OBSERVATION</p>
-          <h3>{draft.species_label || '待确认物种'}</h3>
-        </div>
+        <h3>{draft.species_label || '待确认物种'}</h3>
         <span className="source-badge">{sourceLabels[draft.source] ?? draft.source}</span>
       </header>
 

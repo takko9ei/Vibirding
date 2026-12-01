@@ -11,35 +11,37 @@ export function AppShell() {
 
   return (
     <div className="app-shell">
-      <header className="topbar">
-        <NavLink className="brand" to="/" aria-label="Vibirding 首页">
-          <span className="brand__mark" aria-hidden="true">
-            <svg width="28" height="28" viewBox="0 0 32 32" fill="currentColor" focusable="false">
-              <path d="M4 10l8 5c2-1 4-3 5-5 1-3 3-5 6-5 3 0 5 2 6 4l3 2-4 1c-1 5-4 9-9 11l1 4h-2l-2-4h-3l-2 4H9l2-5c-3-1-5-3-6-6l-3-3 6 2z" />
-              <circle cx="24" cy="9" r="1" fill="var(--color-coral)" />
-            </svg>
-          </span>
-          <span className="brand__name">VIBIRDING</span>
-        </NavLink>
+      <header className="site-header">
+        <div className="topbar">
+          <NavLink className="brand" to="/" aria-label="Vibirding 首页">
+            <span className="brand__mark" aria-hidden="true">
+              <svg width="28" height="28" viewBox="0 0 32 32" fill="currentColor" focusable="false">
+                <path d="M4 10l8 5c2-1 4-3 5-5 1-3 3-5 6-5 3 0 5 2 6 4l3 2-4 1c-1 5-4 9-9 11l1 4h-2l-2-4h-3l-2 4H9l2-5c-3-1-5-3-6-6l-3-3 6 2z" />
+                <circle cx="24" cy="9" r="1" />
+              </svg>
+            </span>
+            <span className="brand__name">VIBIRDING</span>
+          </NavLink>
 
-        <nav className="top-nav" aria-label="主导航">
-          <NavLink className={navClassName} end to="/">
-            记一笔
-          </NavLink>
-          <NavLink className={navClassName} to="/observations">
-            观察记录
-          </NavLink>
-          <NavLink className={navClassName} to="/life-list">
-            生涯清单
-          </NavLink>
-          <NavLink className={navClassName} to="/outings">
-            经历
-          </NavLink>
-        </nav>
+          <nav className="top-nav" aria-label="主导航">
+            <NavLink className={navClassName} end to="/">
+              记一笔
+            </NavLink>
+            <NavLink className={navClassName} to="/observations">
+              观察记录
+            </NavLink>
+            <NavLink className={navClassName} to="/life-list">
+              生涯清单
+            </NavLink>
+            <NavLink className={navClassName} to="/outings">
+              经历
+            </NavLink>
+          </nav>
 
-        <button className="help-button" type="button" aria-haspopup="dialog" onClick={() => setHelpOpen(true)}>
-          帮助
-        </button>
+          <button className="help-button" type="button" aria-haspopup="dialog" onClick={() => setHelpOpen(true)}>
+            帮助
+          </button>
+        </div>
       </header>
 
       <main className="page-shell">
