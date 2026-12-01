@@ -33,7 +33,7 @@ export interface PhotoDraft {
 export interface ParseRequest {
   text: string
   media_ids: UUID[]
-  mode?: 'quick_memo'
+  mode?: 'quick_memo' | 'memo_review'
   reference_date?: ISODate
 }
 
@@ -55,6 +55,51 @@ export interface QuickMemoParseResult extends ParseResult {
     reference_date: ISODate
   }
   media_ids: UUID[]
+}
+
+export interface MemoSourceSpan {
+  start: number
+  end: number
+}
+
+export interface MemoReviewPhoto {
+  photo_id: UUID
+  url: string
+  original_filename: string
+  species_label: string | null
+  confidence: number | null
+  status: 'matched' | 'unmatched' | 'ambiguous' | 'unmapped' | 'unrecognized' | 'failed'
+  client_draft_id: string | null
+  warning: string | null
+}
+
+export interface MemoReviewSource extends Omit<QuickMemoParseResult, 'raw_text'> {
+  mode: 'memo_review'
+  excerpts: Record<string, MemoSourceSpan>
+  context_sources: Partial<Record<'obs_date' | 'place' | 'time_of_day', MemoSourceSpan>>
+  photos: MemoReviewPhoto[]
+}
+
+export interface MemoReviewPreview extends MemoReviewSource {
+  raw_text: string
+}
+
+export type MemoReviewConfirmRequest = {
+  confirmed: true
+  client_token: UUID
+  observations: DraftObservation[]
+} & ({ preview: MemoReviewPreview } | { previous_token: UUID })
+
+export interface MemoReviewConfirmation {
+  client_token: UUID
+  raw_text: string
+  status: 'completed' | 'partial' | 'failed'
+  source: MemoReviewSource
+  observations: DraftObservation[]
+  result: BatchWriteResult
+  available_media_ids: UUID[]
+  previous_token: UUID | null
+  continued_by: UUID | null
 }
 
 export interface ObservationCreateRequest {

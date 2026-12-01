@@ -141,6 +141,7 @@ def _only_diagnostics(record: logging.LogRecord) -> bool:
 _REQUEST_STAGES = {
     ("POST", "/api/parse"): Stage.PARSE,
     ("POST", "/api/observations"): Stage.CONFIRM,
+    ("POST", "/api/memo-reviews/confirmations"): Stage.CONFIRM,
     ("GET", "/healthz"): Stage.HEALTH,
     ("GET", "/readyz"): Stage.READY,
 }

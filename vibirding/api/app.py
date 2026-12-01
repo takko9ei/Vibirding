@@ -52,6 +52,8 @@ from ..services.batch import (
     BatchMediaNotFoundError,
     BatchTokenConflictError,
     BatchWriteService,
+    MemoReviewContinuationError,
+    MemoReviewNotFoundError,
 )
 from ..services.life_list import LifeListReviewConflictError, LifeListService, LifeListSpeciesNotFoundError
 from ..services.matching import DryRunMatchingService
@@ -63,6 +65,7 @@ from ..services.media import (
     UnsupportedMediaTypeError,
     media_url,
 )
+from ..services.memo_review import MemoReviewConfirmation, MemoReviewConfirmRequest, MemoReviewPreview
 from ..services.observation_query import ObservationCursorError, ObservationListQuery, ObservationQueryError
 from ..services.observations import (
     ObservationDeleteService,
@@ -125,11 +128,10 @@ def create_app(
     )
     storage.paths.root.mkdir(parents=True, exist_ok=True)
     media_responses = StaticFiles()
-    active_parse_service = parse_service
+    active_parse_service: ParsePreviewService | None = None
     parse_service_lock = Lock()
-    active_batch_service = batch_service or BatchWriteService(
-        resolved_session_factory
-    )
+    writer = BatchWriteService(resolved_session_factory)
+    active_batch_service = batch_service or writer
     observation_reader = ObservationReadService(resolved_session_factory)
     observation_editor = ObservationEditService(resolved_session_factory)
     observation_deleter = ObservationDeleteService(resolved_session_factory)
@@ -144,7 +146,7 @@ def create_app(
     )
     install_diagnostics(app)
 
-    def get_parse_service() -> _ParsesPreview:
+    def get_parse_service() -> ParsePreviewService:
         nonlocal active_parse_service
         with parse_service_lock:
             if active_parse_service is None:
@@ -192,7 +194,7 @@ def create_app(
 
     @app.post(
         "/api/parse",
-        response_model=ParseResult | QuickMemoParseResult,
+        response_model=MemoReviewPreview | QuickMemoParseResult | ParseResult,
         responses={
             status.HTTP_404_NOT_FOUND: {"description": "Media not found"},
             status.HTTP_502_BAD_GATEWAY: {
@@ -201,21 +203,32 @@ def create_app(
             },
         },
     )
-    def parse_preview(request: ParseRequest) -> ParseResult | QuickMemoParseResult:
+    def parse_preview(request: ParseRequest) -> MemoReviewPreview | QuickMemoParseResult | ParseResult:
         started = perf_counter()
         try:
-            if request.mode == "quick_memo":
-                load_preview_media(resolved_session_factory, request.media_ids)
+            if request.mode is not None:
+                rows = load_preview_media(resolved_session_factory, request.media_ids)
                 reference_date = request.reference_date or memo_parser.reference_date()
                 try:
-                    return memo_parser.parse(request.text, request.media_ids, reference_date)
+                    if request.mode == "quick_memo":
+                        return memo_parser.parse(request.text, request.media_ids, reference_date)
+                    memo, excerpts, context_sources = memo_parser.parse_with_sources(
+                        request.text, request.media_ids, reference_date
+                    )
                 except TextSplitError:
                     log_event(Stage.MODEL_STRUCTURE, Outcome.MODEL_FAILED, started)
                 except RequestProblem as problem:
                     if problem.outcome != Outcome.MODEL_FAILED:
                         raise
-                return memo_parser.unparsed(request.text, request.media_ids, reference_date)
-            return get_parse_service().parse(request.text, request.media_ids)
+                else:
+                    return get_parse_service().review_memo(memo, excerpts, context_sources, rows)
+                unparsed = memo_parser.unparsed(request.text, request.media_ids, reference_date)
+                if request.mode == "quick_memo":
+                    return unparsed
+                return MemoReviewPreview(
+                    **unparsed.model_dump(), mode="memo_review", excerpts={}, context_sources={}, photos=[]
+                )
+            return (parse_service or get_parse_service()).parse(request.text, request.media_ids)
         except ParseMediaNotFoundError:
             raise RequestProblem(404, "找不到所选照片，请重新上传后再整理。") from None
         except TextSplitError:
@@ -259,6 +272,41 @@ def create_app(
             raise RequestProblem(409, "确认请求与原批次不一致，请重新检查草稿后确认。") from None
         except BatchConfirmationError:
             raise RequestProblem(400, "批次确认无效，请检查草稿和照片后再确认。") from None
+
+    @app.post(
+        "/api/memo-reviews/confirmations",
+        response_model=BatchWriteResult,
+        status_code=status.HTTP_201_CREATED,
+        responses={
+            400: {"model": ErrorResponse},
+            404: {"model": ErrorResponse},
+            409: {"model": ErrorResponse},
+        },
+    )
+    def confirm_memo(request: MemoReviewConfirmRequest) -> BatchWriteResult:
+        try:
+            return writer.confirm_memo(request)
+        except MemoReviewNotFoundError:
+            raise RequestProblem(404, "找不到要续办的备忘确认批次。") from None
+        except BatchMediaNotFoundError:
+            raise RequestProblem(404, "找不到本次备忘的照片。") from None
+        except BatchTokenConflictError:
+            raise RequestProblem(409, "确认请求与原批次不一致，请重新检查草稿后确认。") from None
+        except MemoReviewContinuationError:
+            raise RequestProblem(409, "该批次已续办或没有失败项，请重新读取确认结果。") from None
+        except BatchConfirmationError:
+            raise RequestProblem(400, "备忘确认无效，请检查来源与工作稿后再确认。") from None
+
+    @app.get(
+        "/api/memo-reviews/confirmations/{client_token}",
+        response_model=MemoReviewConfirmation,
+        responses={404: {"model": ErrorResponse}},
+    )
+    def read_memo_confirmation(client_token: UUID) -> MemoReviewConfirmation:
+        try:
+            return writer.get_memo_confirmation(client_token)
+        except MemoReviewNotFoundError:
+            raise RequestProblem(404, "找不到已提交的备忘确认批次。") from None
 
     @app.get(
         "/api/observations",

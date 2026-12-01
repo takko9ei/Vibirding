@@ -7,6 +7,7 @@ from uuid import UUID
 
 from ..schemas import (
     DraftObservation,
+    DryRunMatchPlan,
     ParseResult,
     PhotoDraft,
     PhotoIdentification,
@@ -29,6 +30,14 @@ class ParseAssemblyService:
         drafts: list[DraftObservation],
         photos: list[PhotoIdentification],
     ) -> ParseResult:
+        result, _ = self.assemble_with_plan(drafts, photos)
+        return result
+
+    def assemble_with_plan(
+        self,
+        drafts: list[DraftObservation],
+        photos: list[PhotoIdentification],
+    ) -> tuple[ParseResult, DryRunMatchPlan]:
         self._validate_unique_ids(drafts, photos)
         plan = self._matching.plan(drafts, photos)
 
@@ -111,7 +120,7 @@ class ParseAssemblyService:
             draft_observations=assembled,
             unmatched_photos=unmatched_links,
             warnings=list(plan.warnings),
-        )
+        ), plan
 
     @staticmethod
     def _validate_unique_ids(

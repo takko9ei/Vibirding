@@ -18,6 +18,7 @@ from ..schemas import (
     SpeciesLookup,
 )
 from ..tools.locations import resolve_place_name
+from .memo_review import ContextField, MemoSourceSpan
 from .parse import TextSplitError, _CompletesMessages
 from .taxonomy import TaxonomyService
 
@@ -187,6 +188,12 @@ class QuickMemoParser:
     def parse(
         self, text: str, media_ids: list[UUID], reference_date: date
     ) -> QuickMemoParseResult:
+        memo, _, _ = self.parse_with_sources(text, media_ids, reference_date)
+        return memo
+
+    def parse_with_sources(
+        self, text: str, media_ids: list[UUID], reference_date: date
+    ) -> tuple[QuickMemoParseResult, dict[str, MemoSourceSpan], dict[ContextField, MemoSourceSpan]]:
         first, separator, rest = text.strip().partition("\n")
         header = _HEADER.fullmatch(first.strip()) if separator else None
         if header and header["place"] and not header["time"] and not resolve_place_name(header["place"]):
@@ -200,18 +207,40 @@ class QuickMemoParser:
         )
         trip, warnings = self._trip(context, reference_date)
 
+        text_start = len(text) - len(text.lstrip())
+        body_search_start = text.index("\n", text_start) + 1 if header else text_start
+        body_start = text.index(body, body_search_start)
+        context_sources: dict[ContextField, MemoSourceSpan] = {}
+        for field, group, literal in zip(
+            ("obs_date", "place", "time_of_day"), ("day", "place", "time"), context, strict=True
+        ):
+            if header and header[group] is not None:
+                first_start = text.index(first.strip(), text_start)
+                context_sources[field] = MemoSourceSpan(
+                    start=first_start + header.start(group), end=first_start + header.end(group)
+                )
+            elif literal is not None:
+                start = text.index(literal, body_start)
+                context_sources[field] = MemoSourceSpan(start=start, end=start + len(literal))
+
         labels = [self._label(entry) for entry in payload.observations]
         lookups = [SpeciesLookup(species_label=label) for label in labels if label is not None]
         resolutions = iter(self._taxonomy.resolve_many(lookups) if lookups else [])
         drafts = []
+        excerpts: dict[str, MemoSourceSpan] = {}
+        cursor = body_start
         for index, (entry, label) in enumerate(zip(payload.observations, labels), start=1):
             count, flags = _quantity(entry.raw_note, label)
             resolution = next(resolutions) if label is not None else None
             species_id = resolution.species_id if resolution else None
             if resolution and resolution.status != "resolved":
                 flags.append(QUICK_MEMO_PENDING_REVIEW)
+            draft_id = f"draft-{index}"
+            start = text.index(entry.raw_note, cursor)
+            cursor = start + len(entry.raw_note)
+            excerpts[draft_id] = MemoSourceSpan(start=start, end=cursor)
             drafts.append(DraftObservation(
-                client_draft_id=f"draft-{index}",
+                client_draft_id=draft_id,
                 species_label=label,
                 species_id=species_id,
                 place=trip.place,
@@ -223,10 +252,11 @@ class QuickMemoParser:
                 flags=flags,
                 needs_confirmation=species_id is None or bool(flags),
             ))
-        return QuickMemoParseResult(
+        memo = QuickMemoParseResult(
             memo_status="parsed", raw_text=text, trip=trip, media_ids=media_ids,
             draft_observations=drafts, warnings=warnings,
         )
+        return memo, excerpts, context_sources
 
     @staticmethod
     def unparsed(text: str, media_ids: list[UUID], reference_date: date) -> QuickMemoParseResult:

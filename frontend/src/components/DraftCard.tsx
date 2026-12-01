@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import type { DraftObservation } from '../api/types.ts'
 import type { LocalPhoto } from './PhotoGrid.tsx'
 
@@ -8,6 +9,7 @@ interface DraftCardProps {
   disabled: boolean
   onChange: (draft: DraftObservation) => void
   tripAttachments?: boolean
+  memoSource?: ReactNode
 }
 
 const flagLabels: Record<string, string> = {
@@ -28,7 +30,7 @@ function nullable(value: string): string | null {
   return clean || null
 }
 
-export function DraftCard({ draft, index, photos, disabled, onChange, tripAttachments }: DraftCardProps) {
+export function DraftCard({ draft, index, photos, disabled, onChange, tripAttachments, memoSource }: DraftCardProps) {
   const assignedPhotos = photos.filter(
     (photo) => photo.upload && draft.photo_ids.includes(photo.upload.media_id),
   )
@@ -57,6 +59,8 @@ export function DraftCard({ draft, index, photos, disabled, onChange, tripAttach
         </span>
         <span title={draft.client_draft_id}>草稿编号：{draft.client_draft_id}</span>
       </div>
+
+      {memoSource}
 
       <div className="draft-fields">
         <label className="draft-fields__wide">
@@ -125,7 +129,7 @@ export function DraftCard({ draft, index, photos, disabled, onChange, tripAttach
           />
         </label>
         <label className="draft-fields__full">
-          <span>对应原文</span>
+          <span>{memoSource ? '工作稿备注' : '对应原文'}</span>
           <textarea
             disabled={disabled}
             onChange={(event) => onChange({ ...draft, raw_note: event.target.value })}

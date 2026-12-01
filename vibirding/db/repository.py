@@ -6,13 +6,13 @@ import uuid
 from datetime import datetime
 from typing import Any, Sequence
 
+from pydantic import BaseModel
 from sqlalchemy import Select, case, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from ..schemas import (
     QUICK_MEMO_PENDING_REVIEW,
-    BatchWriteResult,
     DraftObservation,
     Observation,
     PhotoMetadataInput,
@@ -361,7 +361,13 @@ class SessionRepository:
         ).one()
         return existing, False
 
-    def finish(self, row: SessionRow, status: str, result: BatchWriteResult) -> None:
+    def get_by_token(self, client_token: uuid.UUID, *, lock: bool = False) -> SessionRow | None:
+        statement = select(SessionRow).where(SessionRow.client_token == client_token)
+        if lock:
+            statement = statement.with_for_update()
+        return self._session.scalars(statement).one_or_none()
+
+    def finish(self, row: SessionRow, status: str, result: BaseModel) -> None:
         row.status = status
         if row.client_token is not None:
             row.confirmation_result = result.model_dump(mode="json")
