@@ -32,6 +32,9 @@ export function AppShell() {
           <NavLink className={navClassName} to="/life-list">
             生涯清单
           </NavLink>
+          <NavLink className={navClassName} to="/outings">
+            经历
+          </NavLink>
         </nav>
 
         <button className="help-button" type="button" aria-haspopup="dialog" onClick={() => setHelpOpen(true)}>

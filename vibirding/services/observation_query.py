@@ -7,7 +7,19 @@ import hashlib
 import json
 from dataclasses import asdict, dataclass
 from datetime import date
+from typing import Literal
 from uuid import UUID
+
+
+def observation_date_issue(value: str | None) -> Literal["missing", "invalid"] | None:
+    if value is None or not value.strip():
+        return "missing"
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError:
+        return "invalid"
+    # fromisoformat also accepts compact and ISO week dates.
+    return None if parsed.isoformat() == value else "invalid"
 
 
 class ObservationQueryError(ValueError):

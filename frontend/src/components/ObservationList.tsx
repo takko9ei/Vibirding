@@ -1,4 +1,5 @@
 import type { ObservationSummary } from '../api/types.ts'
+import { showObservationDate } from './observationDate.ts'
 
 interface ObservationListProps {
   items: ObservationSummary[]
@@ -63,7 +64,7 @@ export function ObservationList({
               )}
               <span className="observation-row__main">
                 <strong>{show(item.species_label, '待确认物种')}</strong>
-                <span>{show(item.obs_date)} · {show(item.time_of_day, '未记时段')}</span>
+                <span>{showObservationDate(item.obs_date)} · {show(item.time_of_day, '未记时段')}</span>
                 <span>{show(item.place, '未记地点')}</span>
               </span>
               <span className="observation-row__facts">

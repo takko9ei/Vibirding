@@ -39,7 +39,7 @@ from vibirding.services.media import (  # noqa: E402
     media_filename,
 )
 
-TABLES = ("alembic_version", "observations", "photos", "sessions", "species")
+TABLES = ("alembic_version", "observations", "outing_memos", "outings", "photos", "sessions", "species")
 DUMP = "database.dump"
 MANIFEST = "manifest.json"
 

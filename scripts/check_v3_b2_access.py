@@ -151,8 +151,8 @@ def exercise(base: str, media: Path, db_params: dict) -> tuple[str, str]:
             for r in (page, listed, detail, asset_response, photo, head, partial, cached)
         ))
 
-        for path in ("/", deep_link, "/life-list", asset_path, "/api/observations", detail_path,
-                     "/api/life-list", "/docs", "/openapi.json", "/healthz", "/readyz"):
+        for path in ("/", deep_link, "/life-list", "/outings", asset_path, "/api/observations", detail_path,
+                     "/api/life-list", "/api/outings", f"/api/outings/{uuid4()}", "/docs", "/openapi.json", "/healthz", "/readyz"):
             check(f"未获准设备无法读取 {path}", visitor.get(path).status_code == 403)
         for method, headers in (("GET", {}), ("HEAD", {}), ("GET", range_header), ("GET", conditional)):
             denied = visitor.request(method, url, headers=headers)
@@ -170,6 +170,7 @@ def exercise(base: str, media: Path, db_params: dict) -> tuple[str, str]:
             ("POST", "/api/media", {"files": {"photo": second_photo}}),
             ("POST", "/api/parse", {"json": {"text": "未授权请求", "media_ids": []}}),
             ("POST", "/api/observations", {"json": confirmed_payload(idle_id)}),
+            ("POST", "/api/outings", {"json": {"outing_id": str(uuid4()), "title": "未授权经历"}}),
             ("PATCH", detail_path, {"json": {"version": version, "count": 42}}),
             ("DELETE", detail_path, {}),
             ("POST", "/api/life-list/review/confirm", {"json": {

@@ -78,6 +78,7 @@ class MemoReviewConfirmRequest(BaseModel):
     observations: Annotated[list[DraftObservation], Field(min_length=1)]
     preview: MemoReviewPreview | None = None
     previous_token: UUID | None = None
+    outing_id: UUID | None = None
 
     @model_validator(mode="after")
     def require_one_source(self) -> MemoReviewConfirmRequest:
@@ -85,6 +86,8 @@ class MemoReviewConfirmRequest(BaseModel):
             raise ValueError("provide exactly one of preview and previous_token")
         if self.previous_token == self.client_token:
             raise ValueError("a continuation requires a new token")
+        if self.previous_token is not None and self.outing_id is not None:
+            raise ValueError("a continuation inherits its outing")
         return self
 
 

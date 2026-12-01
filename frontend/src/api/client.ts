@@ -13,6 +13,9 @@ import type {
   ObservationListQuery,
   ObservationListResponse,
   ObservationUpdateRequest,
+  OutingCreateRequest,
+  OutingDetail,
+  OutingSummary,
   ParseRequest,
   ParseResult,
   QuickMemoParseResult,
@@ -117,6 +120,22 @@ export const apiClient = {
 
   getMemoConfirmation(token: UUID, signal?: AbortSignal): Promise<MemoReviewConfirmation> {
     return request(`/api/memo-reviews/confirmations/${encodeURIComponent(token)}`, { signal })
+  },
+
+  listOutings(signal: AbortSignal): Promise<{ items: OutingSummary[] }> {
+    return request('/api/outings', { signal })
+  },
+
+  getOuting(outingId: UUID, signal: AbortSignal): Promise<OutingDetail> {
+    return request(`/api/outings/${encodeURIComponent(outingId)}`, { signal })
+  },
+
+  createOuting(input: OutingCreateRequest): Promise<OutingSummary> {
+    return request('/api/outings', {
+      method: 'POST',
+      signal: AbortSignal.timeout(30_000),
+      ...jsonBody(input),
+    })
   },
 
   listObservations(query: ObservationListQuery = {}): Promise<ObservationListResponse> {

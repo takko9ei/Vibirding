@@ -40,7 +40,7 @@ BAD_REVISION = "B3_PRIVATE_REVISION_382A"
 BAD_HEADER = "B3_PRIVATE_HEADER_D1022"
 MODEL_TEXT = "B3_PRIVATE_MODEL_OUTPUT_E350"
 IDENTIFIER_TEXT = "B3_PRIVATE_RECOGNITION_OUTPUT_1931"
-TABLES = ("observations", "sessions", "photos", "species")
+TABLES = ("observations", "sessions", "photos", "species", "outings", "outing_memos")
 
 
 def jpeg(color: str) -> bytes:
@@ -295,9 +295,9 @@ def exercise(pg_bin: Path, output: Path, cluster: Path) -> None:
             with server("app") as app:
                 ready = wait_http(app, f"{app_url}/readyz")
                 save_diagnostic(ready)
-                check("B1 empty DB reaches head 0005 and ignores malformed build ID", ready.status_code == 200
+                check("B1 empty DB reaches head 0006 and ignores malformed build ID", ready.status_code == 200
                       and ready.json() == {
-                          "status": "ready", "db_revisions": ["0005"], "expected_revision": "0005",
+                          "status": "ready", "db_revisions": ["0006"], "expected_revision": "0006",
                           "build_type": "development", "build_sha": None,
                       })
                 health = client.get("/healthz")
@@ -306,7 +306,7 @@ def exercise(pg_bin: Path, output: Path, cluster: Path) -> None:
                       and all(r.headers["Cache-Control"] == "no-store" and valid_id(r.headers.get(HEADER))
                               for r in (health, ready)))
                 with engine.begin() as connection:
-                    check("B1 startup creates four business tables and Alembic table",
+                    check("B1 startup creates six business tables and Alembic table",
                           set(inspect(connection).get_table_names()) == {*TABLES, "alembic_version"})
                     connection.execute(text(
                         "INSERT INTO species (id, taxonomy_source, taxonomy_key, "
@@ -314,11 +314,13 @@ def exercise(pg_bin: Path, output: Path, cluster: Path) -> None:
                         "VALUES (:id, 'fixture', 'azwmag1', '灰喜鹊', 'Cyanopica cyanus')"
                     ), {"id": uuid4()})
 
-                home, records, life_list = (client.get(path) for path in ("/", "/observations", "/life-list"))
+                home, records, life_list, outings = (client.get(path) for path in (
+                    "/", "/observations", "/life-list", f"/outings?outing_id={uuid4()}",
+                ))
                 asset = re.search(r'src="(/assets/[^"]+\.js)"', home.text)
-                check("B1 three pages and production JavaScript are same-origin",
-                      home.status_code == records.status_code == life_list.status_code == 200
-                      and home.content == records.content == life_list.content
+                check("B1 four pages and production JavaScript are same-origin",
+                      home.status_code == records.status_code == life_list.status_code == outings.status_code == 200
+                      and home.content == records.content == life_list.content == outings.content
                       and asset is not None and client.get(asset[1]).status_code == 200)
                 good = client.post("/api/media", files={"photo": (FILENAME, GOOD_PHOTO, "image/jpeg")})
                 bad = client.post("/api/media", files={"photo": (FILENAME, BAD_PHOTO, "image/jpeg")})
@@ -511,7 +513,7 @@ def exercise(pg_bin: Path, output: Path, cluster: Path) -> None:
                 check("B1 invalid revision fails startup as migration_failed",
                       failed.wait(timeout=10) != 0 and stage("migration-startup-failed", "startup", "db", "migration_failed"))
             with engine.begin() as connection:
-                connection.execute(text("UPDATE alembic_version SET version_num = '0005'"))
+                connection.execute(text("UPDATE alembic_version SET version_num = '0006'"))
 
             expect(page.get_by_role("button", name="筛选", exact=True)).to_be_visible()
             page.get_by_role("button", name="筛选", exact=True).click()
@@ -559,7 +561,7 @@ def exercise(pg_bin: Path, output: Path, cluster: Path) -> None:
                 with engine.connect() as connection:
                     counts = [connection.scalar(text(f"SELECT count(*) FROM {table}")) for table in TABLES]
                 check("B1 final persisted counts: 1 observation, 1 session, 2 photos, 1 species",
-                      counts == [1, 1, 2, 1])
+                      counts == [1, 1, 2, 1, 0, 0])
             browser.close()
     finally:
         engine.dispose()

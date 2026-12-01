@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import date
-from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import text
@@ -22,6 +20,7 @@ from ..schemas import (
     LifeListSpecies,
     LifeListSpeciesResponse,
 )
+from .observation_query import observation_date_issue
 
 
 class LifeListSpeciesNotFoundError(LookupError):
@@ -43,7 +42,7 @@ class LifeListService:
         unmapped = []
         unknown_dates = []
         with self._session_factory() as session:
-            for row, species, member in ObservationRepository(session).life_list_rows():
+            for row, species, member in ObservationRepository(session).list_with_catalog():
                 observation = _to_observation(row, member)
                 if member and species is not None:
                     groups.setdefault(species.id, (species, []))[1].append(
@@ -80,7 +79,7 @@ class LifeListService:
 
     def get_species(self, species_id: UUID) -> LifeListSpeciesResponse:
         with self._session_factory() as session:
-            rows = ObservationRepository(session).life_list_rows(species_id)
+            rows = ObservationRepository(session).list_with_catalog(species_id)
             species = rows[0][1] if rows else None
             if species is None:
                 raise LifeListSpeciesNotFoundError(species_id)
@@ -121,17 +120,6 @@ class LifeListService:
         return counts
 
 
-def _date_issue(value: str | None) -> Literal["missing", "invalid"] | None:
-    if value is None or not value.strip():
-        return "missing"
-    try:
-        parsed = date.fromisoformat(value)
-    except ValueError:
-        return "invalid"
-    # fromisoformat also accepts compact and ISO week dates.
-    return None if parsed.isoformat() == value else "invalid"
-
-
 def _to_observation(row: ObservationRow, member: bool) -> LifeListObservation:
     if member:
         status = "confirmed"
@@ -143,7 +131,7 @@ def _to_observation(row: ObservationRow, member: bool) -> LifeListObservation:
         observation_id=row.id, species_id=row.species_id, species_label=row.species,
         place=row.place, obs_date=row.obs_date, timestamp=row.timestamp,
         identity_status=status, unresolved_species_id=row.unresolved_species_id,
-        date_issue=_date_issue(row.obs_date),
+        date_issue=observation_date_issue(row.obs_date),
     )
 
 

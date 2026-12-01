@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Sequence
 
 from pydantic import BaseModel
@@ -20,7 +20,7 @@ from ..schemas import (
     SpeciesRecord,
 )
 from ..services.observation_query import ObservationFilters
-from .models import ObservationRow, PhotoRow, SessionRow, SpeciesRow
+from .models import ObservationRow, OutingMemoRow, OutingRow, PhotoRow, SessionRow, SpeciesRow
 
 
 class ObservationRepository:
@@ -49,8 +49,8 @@ class ObservationRepository:
         )
         self._session.flush()
 
-    def life_list_rows(
-        self, species_id: uuid.UUID | None = None,
+    def list_with_catalog(
+        self, species_id: uuid.UUID | None = None, *, outing_id: uuid.UUID | None = None,
     ) -> list[tuple[ObservationRow, SpeciesRow | None, bool]]:
         """Read membership and catalog names in the same database snapshot."""
         member = (ObservationRow.identity_status == "confirmed") & SpeciesRow.id.is_not(None)
@@ -62,6 +62,9 @@ class ObservationRepository:
         )
         if species_id is not None:
             statement = statement.where(member)
+        if outing_id is not None:
+            session_ids = _outing_sessions(outing_id).with_only_columns(SessionRow.id)
+            statement = statement.where(ObservationRow.session_id.in_(session_ids))
         return [(row, species, included) for row, species, included in self._session.execute(statement)]
 
     def identity_backfill_rows(self, *, lock: bool) -> list[tuple[ObservationRow, SpeciesRow]]:
@@ -322,6 +325,49 @@ class SpeciesRepository:
         return exists(select(1).select_from(aliases).where(predicate))
 
 
+def _outing_sessions(outing_id: uuid.UUID) -> Select[tuple[SessionRow]]:
+    return (
+        select(SessionRow)
+        .join(OutingMemoRow, SessionRow.outing_memo_id == OutingMemoRow.id)
+        .where(OutingMemoRow.outing_id == outing_id)
+    )
+
+
+class OutingRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def create_or_get(
+        self, outing_id: uuid.UUID, created_at: datetime, title: str, place: str | None, obs_date: date | None,
+    ) -> OutingRow:
+        statement = (
+            insert(OutingRow)
+            .values(id=outing_id, created_at=created_at, title=title, place=place, obs_date=obs_date)
+            .on_conflict_do_nothing(index_elements=[OutingRow.id])
+            .returning(OutingRow)
+        )
+        row = self._session.scalars(statement).one_or_none()
+        if row is None:
+            row = self._session.scalars(select(OutingRow).where(OutingRow.id == outing_id)).one()
+        return row
+
+    def get_by_id(self, outing_id: uuid.UUID, *, lock: bool = False) -> OutingRow | None:
+        statement = select(OutingRow).where(OutingRow.id == outing_id)
+        if lock:
+            statement = statement.with_for_update(read=True, key_share=True)
+        return self._session.scalars(statement).one_or_none()
+
+    def list_outings(self) -> list[OutingRow]:
+        statement = select(OutingRow).order_by(OutingRow.created_at.desc(), OutingRow.id.desc())
+        return list(self._session.scalars(statement))
+
+    def add_memo(self, outing_id: uuid.UUID, first_session: SessionRow) -> None:
+        # The first confirmed session supplies the memo ID and original text.
+        self._session.add(OutingMemoRow(id=first_session.id, outing_id=outing_id))
+        self._session.flush()
+        first_session.outing_memo_id = first_session.id
+
+
 class SessionRepository:
     """Create and finalize one confirmed batch audit row."""
 
@@ -376,6 +422,10 @@ class SessionRepository:
     def get_by_id(self, session_id: uuid.UUID) -> SessionRow | None:
         """Read one confirmed-session audit row by ID."""
         return self._session.get(SessionRow, session_id)
+
+    def list_for_outing(self, outing_id: uuid.UUID) -> list[SessionRow]:
+        statement = _outing_sessions(outing_id).order_by(SessionRow.created_at, SessionRow.id)
+        return list(self._session.scalars(statement))
 
 
 class PhotoRepository:
@@ -462,6 +512,12 @@ class PhotoRepository:
                 .order_by(PhotoRow.content_hash)
             ).all()
         )
+
+    def list_for_sessions(self, session_ids: list[uuid.UUID]) -> list[PhotoRow]:
+        if not session_ids:
+            return []
+        statement = select(PhotoRow).where(PhotoRow.session_id.in_(session_ids)).order_by(PhotoRow.content_hash)
+        return list(self._session.scalars(statement))
 
     def lock_many(self, photo_ids: list[uuid.UUID]) -> dict[uuid.UUID, PhotoRow]:
         if not photo_ids:

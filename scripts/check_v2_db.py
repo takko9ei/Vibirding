@@ -38,6 +38,10 @@ EXPECTED_SPECIES_COLUMNS = {
 }
 CONFIRMATION_COLUMNS = {"client_token", "confirmation_hash", "confirmation_result"}
 EXPECTED_SESSION_COLUMNS = {"id", "created_at", "raw_text", "status", "user_id"} | CONFIRMATION_COLUMNS
+OUTING_COLUMNS = {
+    "outings": {"id", "created_at", "title", "place", "obs_date"},
+    "outing_memos": {"id", "outing_id"},
+}
 EXPECTED_PHOTO_COLUMNS = {
     "id", "content_hash", "storage_path", "original_filename", "mime_type",
     "size_bytes", "species_label", "scientific_name", "confidence",
@@ -57,7 +61,7 @@ def legacy_snapshot(engine):
     with engine.connect() as connection:
         return {
             table: connection.scalars(text(
-                f"SELECT to_jsonb(row) - 'identity_status' - 'unresolved_species_id' "
+                f"SELECT to_jsonb(row) - 'identity_status' - 'unresolved_species_id' - 'outing_memo_id' "
                 f"FROM {table} AS row ORDER BY id"
             )).all()
             for table in ("observations", "species", "sessions", "photos")
@@ -100,7 +104,12 @@ def main() -> int:
         command.upgrade(alembic_config, "0004")
         linked_id = uuid.uuid4()
         with test_engine.begin() as connection:
-            parameters = {"id": linked_id, "session_id": fixture_id}
+            parameters = {"id": linked_id}
+            connection.execute(text(
+                "INSERT INTO sessions (id, created_at, raw_text, status, client_token, "
+                "confirmation_hash, confirmation_result) "
+                "VALUES (:id, now(), '已确认原文', 'completed', :id, 'old-hash', '{\"created\":[]}'::jsonb)"
+            ), parameters)
             connection.execute(text(
                 "INSERT INTO species (id, canonical_chinese_name, taxonomy_source, taxonomy_key) "
                 "VALUES (:id, '规范名', 'ebird', 'synthetic-bird')"
@@ -108,13 +117,13 @@ def main() -> int:
             connection.execute(text(
                 "INSERT INTO observations (id, timestamp, species, species_id, obs_date, "
                 "raw_note, source, session_id) "
-                "VALUES (:id, now(), '旧别名', :id, '2025-02-30', '关联原文', 'user', :session_id)"
+                "VALUES (:id, now(), '旧别名', :id, '2025-02-30', '关联原文', 'user', :id)"
             ), parameters)
             connection.execute(text(
                 "INSERT INTO photos (id, content_hash, storage_path, original_filename, "
                 "mime_type, size_bytes, species_id, session_id, observation_id) "
                 "VALUES (:id, 'synthetic', '/old/synthetic.jpg', '旧照片.jpg', "
-                "'image/jpeg', 4, :id, :session_id, :id)"
+                "'image/jpeg', 4, :id, :id, :id)"
             ), parameters)
         original = legacy_snapshot(test_engine)
         command.upgrade(alembic_config, "head")
@@ -142,7 +151,7 @@ def main() -> int:
                 "JOIN sessions ON observations.session_id = sessions.id WHERE observations.id = :id"
             ), {"id": fixture_id}).one()
 
-        check("migration 到达 0005 head", revision == "0005", str(revision))
+        check("migration 到达 0006 head", revision == "0006", str(revision))
         check("旧观测从版本 1 开始且旧批次令牌为空", version == 1 and token is None)
         check("创建 observations 表", "observations" in tables, str(tables))
         check("创建 species 表", "species" in tables, str(tables))
@@ -159,7 +168,8 @@ def main() -> int:
             set(species_columns) == orm_species_columns,
             str(orm_species_columns),
         )
-        check("sessions migration 列集合正确", set(session_columns) == EXPECTED_SESSION_COLUMNS, str(set(session_columns)))
+        check("sessions migration 列集合正确",
+              set(session_columns) == EXPECTED_SESSION_COLUMNS | {"outing_memo_id"}, str(set(session_columns)))
         check("sessions migration 与 ORM 列一致", set(session_columns) == orm_session_columns, str(orm_session_columns))
         check("photos migration 列集合正确", set(photo_columns) == EXPECTED_PHOTO_COLUMNS, str(set(photo_columns)))
         check("photos migration 与 ORM 列一致", set(photo_columns) == orm_photo_columns, str(orm_photo_columns))
@@ -226,6 +236,51 @@ def main() -> int:
               statuses == {fixture_id: "unmapped", linked_id: "pending_review"})
         check("0005 前向保留所有原字段、UUID、原文和关系", legacy_snapshot(test_engine) == original)
 
+        check("0006 出行与备忘两表的迁移列和 ORM 一致", all(
+            {column["name"] for column in inspector.get_columns(table)}
+            == set(Base.metadata.tables[table].columns.keys()) == expected
+            for table, expected in OUTING_COLUMNS.items()
+        ))
+        check("0006 归属外键、索引和可空列", session_columns["outing_memo_id"]["nullable"] and all(
+            any(fk["constrained_columns"] == [column] and fk["referred_table"] == target
+                and fk["options"].get("ondelete") == "RESTRICT" for fk in inspector.get_foreign_keys(table))
+            and any(index["column_names"] == [column] for index in inspector.get_indexes(table))
+            for table, column, target in (
+                ("sessions", "outing_memo_id", "outing_memos"),
+                ("outing_memos", "outing_id", "outings"),
+            )
+        ))
+        check("0006 首次确认批次由备忘外键保护", any(
+            fk["constrained_columns"] == ["id"] and fk["referred_table"] == "sessions"
+            and fk["options"].get("ondelete") == "RESTRICT"
+            for fk in inspector.get_foreign_keys("outing_memos")
+        ))
+        with test_engine.begin() as connection:
+            check("0006 不回填已有批次或创建经历", (
+                connection.scalar(text("SELECT count(*) FROM sessions WHERE outing_memo_id IS NOT NULL")) == 0
+                and connection.scalar(text("SELECT count(*) FROM outings")) == 0
+                and connection.scalar(text("SELECT count(*) FROM outing_memos")) == 0
+            ))
+            connection.execute(text("INSERT INTO outings (id, created_at, title) VALUES (:id, now(), '出行')"),
+                               {"id": fixture_id})
+            connection.execute(text("INSERT INTO outing_memos (id, outing_id) VALUES (:id, :id)"),
+                               {"id": fixture_id})
+            connection.execute(text("UPDATE sessions SET outing_memo_id = :id WHERE id = :id"), {"id": fixture_id})
+        command.downgrade(alembic_config, "0005")
+        inspector = inspect(test_engine)
+        with test_engine.connect() as connection:
+            preserved_statuses = dict(connection.execute(text("SELECT id, identity_status FROM observations")).all())
+        check("0006 回滚移除经历关系，保留 0005 原数据及身份",
+              not set(OUTING_COLUMNS) & set(inspector.get_table_names())
+              and "outing_memo_id" not in {column["name"] for column in inspector.get_columns("sessions")}
+              and preserved_statuses == statuses and legacy_snapshot(test_engine) == original)
+        command.upgrade(alembic_config, "head")
+        with test_engine.connect() as connection:
+            check("0006 再升级保持旧数据独立",
+                  connection.scalar(text("SELECT count(*) FROM outings")) == 0
+                  and connection.scalar(text("SELECT count(*) FROM sessions WHERE outing_memo_id IS NOT NULL")) == 0
+                  and legacy_snapshot(test_engine) == original)
+
         command.downgrade(alembic_config, "0004")
         fields = {column["name"] for column in inspect(test_engine).get_columns("observations")}
         check("0005 回滚移除新增字段并保留所有旧字段与关系",
@@ -266,15 +321,17 @@ def main() -> int:
         command.downgrade(alembic_config, "base")
         inspector = inspect(test_engine)
         remaining = set(inspector.get_table_names())
-        check("downgrade 删除全部业务表", not {"observations", "species", "sessions", "photos"} & remaining, str(remaining))
+        check("downgrade 删除全部业务表", not {"observations", "species", "sessions", "photos", *OUTING_COLUMNS} & remaining,
+              str(remaining))
         command.upgrade(alembic_config, "head")
         with test_engine.connect() as connection:
             revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
             empty = connection.execute(text(
                 "SELECT (SELECT count(*) FROM observations) + (SELECT count(*) FROM sessions) "
-                "+ (SELECT count(*) FROM photos) + (SELECT count(*) FROM species)"
+                "+ (SELECT count(*) FROM photos) + (SELECT count(*) FROM species) "
+                "+ (SELECT count(*) FROM outings) + (SELECT count(*) FROM outing_memos)"
             )).scalar_one()
-        check("空 schema 从 base 直接升级到 0005", revision == "0005" and empty == 0)
+        check("空 schema 从 base 直接升级到 0006", revision == "0006" and empty == 0)
         test_engine.dispose()
     finally:
         if old_url is None:

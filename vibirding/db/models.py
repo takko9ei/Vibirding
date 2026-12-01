@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -50,6 +51,36 @@ class SpeciesRow(Base):
     )
 
 
+class OutingRow(Base):
+    """One outing explicitly created by the user."""
+
+    __tablename__ = "outings"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    place: Mapped[str | None] = mapped_column(Text)
+    obs_date: Mapped[date | None] = mapped_column(Date)
+
+
+class OutingMemoRow(Base):
+    """The identity of a confirmed memo and its explicit outing."""
+
+    __tablename__ = "outing_memos"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("sessions.id", name="fk_outing_memos_first_session_id", ondelete="RESTRICT", use_alter=True),
+        primary_key=True,
+    )
+    outing_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("outings.id", name="fk_outing_memos_outing_id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+
+
 class SessionRow(Base):
     """One explicitly confirmed multi-observation submission."""
 
@@ -66,6 +97,11 @@ class SessionRow(Base):
     client_token: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True))
     confirmation_hash: Mapped[str | None] = mapped_column(Text)
     confirmation_result: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    outing_memo_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("outing_memos.id", name="fk_sessions_outing_memo_id", ondelete="RESTRICT"),
+        index=True,
+    )
 
 
 class ObservationRow(Base):

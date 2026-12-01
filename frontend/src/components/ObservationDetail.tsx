@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { ObservationDetail as ObservationDetailType } from '../api/types.ts'
 import { Modal } from './Modal.tsx'
+import { showObservationDate } from './observationDate.ts'
 
 interface ObservationDetailProps {
   detail: ObservationDetailType | null
@@ -106,7 +107,7 @@ export function ObservationDetail({
           )}
 
           <dl className="detail-facts">
-            <div><dt>日期</dt><dd>{show(detail.obs_date)}</dd></div>
+            <div><dt>日期</dt><dd>{showObservationDate(detail.obs_date)}</dd></div>
             <div><dt>时段</dt><dd>{show(detail.time_of_day)}</dd></div>
             <div><dt>地点</dt><dd>{show(detail.place)}</dd></div>
             <div><dt>数量</dt><dd>{detail.count !== null ? `${detail.count} 只`
