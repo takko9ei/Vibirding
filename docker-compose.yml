@@ -5,8 +5,6 @@ services:
       POSTGRES_DB: vibirding
       POSTGRES_USER: vibirding
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-vibirding}"
-    ports:
-      - "5432:5432"
     volumes:
       - vibirding_postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -26,8 +24,6 @@ services:
       DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
       HHO_API_KEY: "${HHO_API_KEY:-}"
       EBIRD_API_KEY: "${EBIRD_API_KEY:-}"
-    ports:
-      - "127.0.0.1:${VIBIRDING_HTTP_PORT:-8000}:8000"
     volumes:
       - vibirding_media_data:/app/media
     depends_on:
@@ -50,6 +46,27 @@ services:
       retries: 3
       start_period: 30s
 
+  tailscale:
+    image: tailscale/tailscale:stable
+    profiles: [private]
+    # Reach Uvicorn's loopback without publishing an origin port.
+    network_mode: service:app
+    depends_on:
+      app:
+        condition: service_healthy
+        restart: true
+    environment:
+      TS_AUTHKEY: "${VIBIRDING_TAILSCALE_AUTHKEY:-}"
+      TS_AUTH_ONCE: "true"
+      TS_HOSTNAME: "${VIBIRDING_TAILSCALE_HOSTNAME:-vibirding}"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /etc/vibirding-tailscale/serve.json
+      TS_USERSPACE: "true"
+    volumes:
+      - vibirding_tailscale_state:/var/lib/tailscale
+      - ./deploy/tailscale:/etc/vibirding-tailscale:ro
+
 volumes:
   vibirding_postgres_data:
   vibirding_media_data:
+  vibirding_tailscale_state:
