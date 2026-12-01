@@ -35,5 +35,4 @@ COPY --from=frontend-build /build/frontend/dist/ ./frontend/dist/
 ARG VIBIRDING_BUILD_SHA=""
 ENV VIBIRDING_BUILD_SHA=${VIBIRDING_BUILD_SHA}
 USER vibirding
-EXPOSE 8000
-CMD ["python", "-m", "uvicorn", "vibirding.api.deployment:create_service_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["python", "-m", "uvicorn", "vibirding.api.deployment:create_service_app", "--factory", "--host", "127.0.0.1", "--port", "8000", "--forwarded-allow-ips", "127.0.0.1"]

@@ -1,0 +1,5 @@
+services:
+  postgres:
+    # Opt in only when running source-level tools on the Docker host.
+    ports:
+      - "127.0.0.1:5432:5432"
