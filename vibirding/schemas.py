@@ -356,7 +356,7 @@ class ParseRequest(BaseModel):
 
     text: str
     media_ids: list[UUID]
-    mode: Literal["quick_memo"] | None = None
+    mode: Literal["quick_memo", "memo_review"] | None = None
     reference_date: date | None = None
 
     @field_validator("reference_date", mode="before")
@@ -374,9 +374,9 @@ class ParseRequest(BaseModel):
     def require_content_and_unique_media(self) -> "ParseRequest":
         if not self.text.strip() and not self.media_ids:
             raise ValueError("text and media_ids cannot both be empty")
-        if self.mode == "quick_memo" and not self.text.strip():
+        if self.mode is not None and not self.text.strip():
             raise ValueError("quick memo requires text")
-        if self.reference_date is not None and self.mode != "quick_memo":
+        if self.reference_date is not None and self.mode is None:
             raise ValueError("reference_date requires quick memo mode")
         if len(set(self.media_ids)) != len(self.media_ids):
             raise ValueError("media_ids must be unique within a request")

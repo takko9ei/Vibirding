@@ -5,6 +5,9 @@ import type {
   LifeListReviewRequest,
   LifeListSpeciesResponse,
   MediaUploadResponse,
+  MemoReviewConfirmation,
+  MemoReviewConfirmRequest,
+  MemoReviewPreview,
   ObservationCreateRequest,
   ObservationDetail,
   ObservationListQuery,
@@ -92,7 +95,7 @@ export const apiClient = {
     return request('/api/media', { method: 'POST', body })
   },
 
-  parse(input: ParseRequest): Promise<ParseResult | QuickMemoParseResult> {
+  parse(input: ParseRequest): Promise<ParseResult | QuickMemoParseResult | MemoReviewPreview> {
     return request('/api/parse', { method: 'POST', ...jsonBody(input) })
   },
 
@@ -102,6 +105,18 @@ export const apiClient = {
       signal: AbortSignal.timeout(30_000),
       ...jsonBody(input),
     })
+  },
+
+  confirmMemoReview(input: MemoReviewConfirmRequest): Promise<BatchWriteResult> {
+    return request('/api/memo-reviews/confirmations', {
+      method: 'POST',
+      signal: AbortSignal.timeout(30_000),
+      ...jsonBody(input),
+    })
+  },
+
+  getMemoConfirmation(token: UUID, signal?: AbortSignal): Promise<MemoReviewConfirmation> {
+    return request(`/api/memo-reviews/confirmations/${encodeURIComponent(token)}`, { signal })
   },
 
   listObservations(query: ObservationListQuery = {}): Promise<ObservationListResponse> {

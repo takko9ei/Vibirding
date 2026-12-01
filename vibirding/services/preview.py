@@ -8,9 +8,10 @@ from uuid import UUID
 from ..db.models import PhotoRow
 from ..db.repository import PhotoRepository
 from ..db.session import SessionFactory
-from ..schemas import DraftObservation, ParseResult, PhotoIdentification, PhotoInput
+from ..schemas import DraftObservation, ParseResult, PhotoIdentification, PhotoInput, QuickMemoParseResult
 from .assembly import ParseAssemblyService
-from .media import MediaPaths
+from .media import MediaPaths, media_url
+from .memo_review import ContextField, MemoReviewPhoto, MemoReviewPreview, MemoSourceSpan
 from .parse import PhotoPreprocessService
 
 
@@ -71,23 +72,57 @@ class ParsePreviewService:
         if len(set(media_ids)) != len(media_ids):
             raise ParsePreviewError("media_ids must be unique within a request")
 
-        photo_inputs = self._load_photo_inputs(media_ids)
+        rows = load_preview_media(self._session_factory, media_ids)
         drafts = self._text_splitter.split(clean_text) if clean_text else []
+        return self._assembly.assemble(drafts, self._identify_photos(rows))
+
+    def review_memo(
+        self,
+        memo: QuickMemoParseResult,
+        excerpts: dict[str, MemoSourceSpan],
+        context_sources: dict[ContextField, MemoSourceSpan],
+        rows: list[PhotoRow],
+    ) -> MemoReviewPreview:
+        identified = self._identify_photos(rows)
+        assembled, plan = self._assembly.assemble_with_plan(memo.draft_observations, identified)
+        assignments = {
+            photo_id: draft.client_draft_id
+            for draft in assembled.draft_observations
+            for photo_id in draft.photo_ids
+        }
+        photos = []
+        for row, photo, match in zip(rows, identified, plan.photos, strict=True):
+            candidate = photo.candidate
+            photos.append(MemoReviewPhoto(
+                photo_id=row.id,
+                url=media_url(row.content_hash),
+                original_filename=row.original_filename,
+                species_label=candidate.species_label if candidate else None,
+                confidence=candidate.confidence if candidate else None,
+                status=match.status,
+                client_draft_id=assignments.get(row.id),
+                warning=match.warning,
+            ))
+        return MemoReviewPreview(
+            **assembled.model_dump(exclude={"warnings"}),
+            mode="memo_review", memo_status=memo.memo_status, raw_text=memo.raw_text,
+            trip=memo.trip, media_ids=memo.media_ids, excerpts=excerpts,
+            context_sources=context_sources, photos=photos,
+            warnings=[*memo.warnings, *assembled.warnings],
+        )
+
+    def _identify_photos(self, rows: list[PhotoRow]) -> list[PhotoIdentification]:
+        photo_inputs = []
+        for row in rows:
+            path = self._media_paths.locate(row.content_hash, row.storage_path, row.size_bytes)
+            if path is not None:
+                photo_inputs.append(PhotoInput(photo_id=row.id, image_path=str(path)))
         recognized = {
             result.photo_id: result for result in self._photo_preprocessor.preprocess(photo_inputs)
         }
-        identifications = [
-            recognized[media_id] if media_id in recognized else PhotoIdentification(
-                photo_id=media_id, status="failed", warning="媒体文件不存在。",
+        return [
+            recognized.get(row.id) or PhotoIdentification(
+                photo_id=row.id, status="failed", warning="媒体文件不存在。",
             )
-            for media_id in media_ids
+            for row in rows
         ]
-        return self._assembly.assemble(drafts, identifications)
-
-    def _load_photo_inputs(self, media_ids: list[UUID]) -> list[PhotoInput]:
-        inputs = []
-        for row in load_preview_media(self._session_factory, media_ids):
-            path = self._media_paths.locate(row.content_hash, row.storage_path, row.size_bytes)
-            if path is not None:
-                inputs.append(PhotoInput(photo_id=row.id, image_path=str(path)))
-        return inputs

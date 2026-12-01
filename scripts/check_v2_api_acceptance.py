@@ -299,6 +299,8 @@ with TemporaryDirectory(prefix="vibirding-api-acceptance-") as temp_dir:
                     ("/api/life-list", "get"),
                     ("/api/life-list/{species_id}", "get"),
                     ("/api/life-list/review/confirm", "post"),
+                    ("/api/memo-reviews/confirmations", "post"),
+                    ("/api/memo-reviews/confirmations/{client_token}", "get"),
                 }
                 actual_operations = {
                     (path, method)
@@ -306,7 +308,7 @@ with TemporaryDirectory(prefix="vibirding-api-acceptance-") as temp_dir:
                     for method in path_item
                     if method in {"get", "post", "patch", "delete"}
                 }
-                check("OpenAPI 恰好登记 3.1–3.7 和 D3 十一个方法/路径", actual_operations == expected_operations, str(actual_operations))
+                check("OpenAPI 登记 v2、D3 和 C4 的十三个方法/路径", actual_operations == expected_operations, str(actual_operations))
                 expected_schemas = {
                     "MediaUploadResponse",
                     "ParseRequest",

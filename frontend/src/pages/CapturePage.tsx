@@ -1,12 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, apiClient, type ApiClient } from '../api/client.ts'
 import { createUuid } from '../api/requestId.ts'
-import type { BatchWriteResult, DraftObservation, ObservationCreateRequest, ObservationSummary, QuickMemoParseResult } from '../api/types.ts'
+import type {
+  BatchWriteResult, DraftObservation, MemoReviewConfirmRequest, MemoReviewPreview,
+  ObservationCreateRequest, ObservationSummary, ParseRequest, QuickMemoParseResult,
+} from '../api/types.ts'
 import { DraftCard } from '../components/DraftCard.tsx'
+import { MemoDraftSource } from '../components/MemoDraftSource.tsx'
 import { NoteEditor } from '../components/NoteEditor.tsx'
 import { PhotoGrid, type LocalPhoto } from '../components/PhotoGrid.tsx'
 import { WriteResultPanel } from '../components/WriteResultPanel.tsx'
-import { clearQuickMemoDraft, loadQuickMemoDraft, saveQuickMemoDraft, tokyoDate } from './quickMemoDraft.ts'
+import {
+  clearQuickMemoDraft, loadQuickMemoDraft, memoConfirmationPath, saveQuickMemoDraft, tokyoDate,
+  type PendingMemoReview,
+} from './quickMemoDraft.ts'
 
 const steps = ['输入', '智能整理', '确认']
 const maxPhotoBytes = 2 * 1024 * 1024
@@ -55,10 +62,32 @@ function uniqueSuccessfulMedia(photos: LocalPhoto[]): string[] {
   ]
 }
 
+function restoredPhotos(source: MemoReviewPreview['photos']): LocalPhoto[] {
+  return source.map(({ photo_id, url, original_filename }) => ({
+    localId: photo_id, name: original_filename, file: null, previewUrl: url,
+    status: 'success', upload: { media_id: photo_id, hash: url.slice(7, -4), url },
+    error: null, canRetry: false,
+  }))
+}
+
+function setMemoConfirmationPath(token: string | null) {
+  window.history.replaceState(window.history.state, '', memoConfirmationPath(token))
+}
+
 export function CapturePage({ client = apiClient }: CapturePageProps) {
-  const [restoredMemo] = useState(loadQuickMemoDraft)
+  const [linkedToken] = useState(() => new URLSearchParams(window.location.search).get('memo_confirmation'))
+  const [restoredMemo] = useState(() => {
+    const stored = loadQuickMemoDraft()
+    return !linkedToken || stored?.review?.request.client_token === linkedToken ? stored : null
+  })
+  const [recoveryToken, setRecoveryToken] = useState(restoredMemo?.review ? null : linkedToken)
+  const [recoveryAttempt, setRecoveryAttempt] = useState(0)
+  const [recovery, setRecovery] = useState<{ error: string | null } | null>(() =>
+    recoveryToken ? { error: null } : null,
+  )
   const [memoDate, setMemoDate] = useState(restoredMemo?.referenceDate ?? null)
   const [trip, setTrip] = useState<QuickMemoParseResult['trip'] | null>(() => {
+    if (restoredMemo?.review) return restoredMemo.review.preview.trip
     const first = restoredMemo?.pending?.observations[0]
     return restoredMemo && first ? {
       place: first.place,
@@ -76,12 +105,24 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
       status: 'success', upload, error: null, canRetry: false,
     })),
   )
-  const [phase, setPhase] = useState<WorkflowPhase>(restoredMemo?.pending ? 'preview' : 'input')
-  const [drafts, setDrafts] = useState<DraftObservation[]>(restoredMemo?.pending?.observations ?? [])
+  const [phase, setPhase] = useState<WorkflowPhase>(restoredMemo?.pending || restoredMemo?.review ? 'preview' : 'input')
+  const [drafts, setDrafts] = useState<DraftObservation[]>(
+    restoredMemo?.review?.request.observations ?? restoredMemo?.pending?.observations ?? [],
+  )
   const [warnings, setWarnings] = useState<string[]>([])
   const [parseError, setParseError] = useState<string | null>(null)
   const [confirmError, setConfirmError] = useState<string | null>(null)
   const [pendingConfirmation, setPendingConfirmation] = useState(restoredMemo?.pending ?? null)
+  const [pendingReview, setPendingReview] = useState<PendingMemoReview | undefined>(restoredMemo?.review)
+  const [reviewPreview, setReviewPreview] = useState(restoredMemo?.review?.preview ?? null)
+  const [reviewPreviousToken, setReviewPreviousToken] = useState(() => {
+    const pending = restoredMemo?.review?.request
+    return pending && 'previous_token' in pending ? pending.previous_token : null
+  })
+  const [reviewToken, setReviewToken] = useState(restoredMemo?.review?.request.client_token ?? null)
+  const [continuedBy, setContinuedBy] = useState<string | null>(null)
+  const [resumePending, setResumePending] = useState(false)
+  const [resumeError, setResumeError] = useState<string | null>(null)
   const [previewIsStale, setPreviewIsStale] = useState(false)
   const [result, setResult] = useState<BatchWriteResult | null>(null)
   const [recentQuery, setRecentQuery] = useState<RecentQuery | null>(null)
@@ -89,12 +130,32 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
 
   useEffect(() => {
     if (!memoDate) return
-    const saved = text || photos.length || pendingConfirmation
-      ? saveQuickMemoDraft(text, memoDate, photos, pendingConfirmation)
+    const saved = text || photos.length || pendingConfirmation || pendingReview
+      ? saveQuickMemoDraft(text, memoDate, photos, pendingConfirmation, pendingReview)
       : clearQuickMemoDraft()
     const timer = window.setTimeout(() => setMemoStorageFailed(!saved), 0)
     return () => window.clearTimeout(timer)
-  }, [text, memoDate, photos, pendingConfirmation])
+  }, [text, memoDate, photos, pendingConfirmation, pendingReview])
+
+  useEffect(() => {
+    if (!recoveryToken) return
+    const controller = new AbortController()
+    client.getMemoConfirmation(recoveryToken, controller.signal).then((confirmation) => {
+      if (controller.signal.aborted) return
+      setReviewPreview({ ...confirmation.source, raw_text: confirmation.raw_text })
+      setText(confirmation.raw_text)
+      setPhotos(restoredPhotos(confirmation.source.photos))
+      setDrafts(confirmation.observations)
+      setReviewToken(confirmation.client_token)
+      setContinuedBy(confirmation.continued_by)
+      setResult(confirmation.result)
+      setPhase('result')
+      setRecovery(null)
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setRecovery({ error: errorMessage(error) })
+    })
+    return () => controller.abort()
+  }, [client, recoveryAttempt, recoveryToken])
 
   useEffect(() => {
     photosRef.current = photos
@@ -110,9 +171,12 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
   const mediaIds = useMemo(() => uniqueSuccessfulMedia(photos), [photos])
   const uploadsPending = photos.some((photo) => photo.status === 'uploading')
   const workflowPending = phase === 'parsing' || phase === 'confirming' || recentQuery?.status === 'loading'
-  const inputLocked = workflowPending || phase === 'result' || pendingConfirmation !== null
+  const retryPending = pendingConfirmation !== null || pendingReview !== undefined
+  const inputLocked = workflowPending || phase === 'result' || retryPending || recovery !== null
+  const sourceLocked = reviewPreviousToken !== null
+  const tripAttachments = memoDate !== null && reviewPreview === null
   const hasInput = text.trim().length > 0 || mediaIds.length > 0
-  const canParse = hasInput && !uploadsPending && !inputLocked
+  const canParse = hasInput && !uploadsPending && !inputLocked && !sourceLocked
   const queryLimit = !memoDate && photos.length === 0 ? recentLimit(text) : null
   const canConfirm = phase === 'preview' && !previewIsStale && !uploadsPending && drafts.length > 0
   const assignedMedia = new Set(drafts.flatMap((draft) => draft.photo_ids))
@@ -206,7 +270,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
     void uploadPhoto(target)
   }
 
-  async function parseInput(quickMemo = false) {
+  async function parseInput(mode?: ParseRequest['mode']) {
     if (!canParse) return
     if (queryLimit !== null) {
       setPhase('input')
@@ -225,38 +289,41 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
     setPhase('parsing')
     setParseError(null)
     setConfirmError(null)
-    const referenceDate = quickMemo ? memoDate ?? tokyoDate() : null
+    const referenceDate = mode ? memoDate ?? tokyoDate() : null
     if (referenceDate) {
       setMemoDate(referenceDate)
       setMemoStorageFailed(!saveQuickMemoDraft(text, referenceDate, photos, null))
       setDrafts([])
       setWarnings([])
       setTrip(null)
+      setReviewPreview(null)
       setPreviewIsStale(false)
     }
     try {
       const parsed = await client.parse({
         text,
         media_ids: mediaIds,
-        ...(referenceDate ? { mode: 'quick_memo', reference_date: referenceDate } : {}),
+        ...(referenceDate ? { mode, reference_date: referenceDate } : {}),
       })
       setDrafts(parsed.draft_observations)
       setWarnings(parsed.warnings)
       if ('trip' in parsed) setTrip(parsed.trip)
+      if ('mode' in parsed) setReviewPreview(parsed)
       setPreviewIsStale(false)
       setPhase('preview')
     } catch (error) {
       setParseError(errorMessage(error))
-      setPhase(!quickMemo && drafts.length > 0 ? 'preview' : 'input')
+      setPhase(!mode && drafts.length > 0 ? 'preview' : 'input')
     }
   }
 
   function updateDraft(nextDraft: DraftObservation) {
     const shared = { place: nextDraft.place, obs_date: nextDraft.obs_date, time_of_day: nextDraft.time_of_day }
-    if (trip) setTrip({ ...trip, ...shared })
+    const sharedTrip = trip && !reviewPreview ? trip : null
+    if (sharedTrip) setTrip({ ...sharedTrip, ...shared })
     setDrafts((current) =>
       current.map((draft) =>
-        draft.client_draft_id === nextDraft.client_draft_id ? nextDraft : trip ? { ...draft, ...shared } : draft,
+        draft.client_draft_id === nextDraft.client_draft_id ? nextDraft : sharedTrip ? { ...draft, ...shared } : draft,
       ),
     )
     setConfirmError(null)
@@ -276,37 +343,85 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
 
   async function confirmWrite() {
     if (!canConfirm) return
-    const request: ObservationCreateRequest = pendingConfirmation ?? {
-      text,
-      media_ids: mediaIds,
-      observations: drafts,
-      confirmed: true,
-      client_token: createUuid(),
+    let write: () => Promise<BatchWriteResult>
+    if (reviewPreview) {
+      const request: MemoReviewConfirmRequest = pendingReview?.request ?? {
+        confirmed: true, client_token: createUuid(), observations: drafts,
+        ...(reviewPreviousToken ? { previous_token: reviewPreviousToken } : { preview: reviewPreview }),
+      }
+      const pending = { preview: reviewPreview, request }
+      setMemoStorageFailed(!saveQuickMemoDraft(text, reviewPreview.trip.reference_date, photos, null, pending))
+      setPendingReview(pending)
+      setReviewToken(request.client_token)
+      setMemoConfirmationPath(request.client_token)
+      write = () => client.confirmMemoReview(request)
+    } else {
+      const request: ObservationCreateRequest = pendingConfirmation ?? {
+        text, media_ids: mediaIds, observations: drafts, confirmed: true, client_token: createUuid(),
+      }
+      if (memoDate) setMemoStorageFailed(!saveQuickMemoDraft(text, memoDate, photos, request))
+      setPendingConfirmation(request)
+      write = () => client.createObservations(request)
     }
-    if (memoDate) {
-      setMemoStorageFailed(!saveQuickMemoDraft(text, memoDate, photos, request))
-    }
-    setPendingConfirmation(request)
     setPhase('confirming')
     setConfirmError(null)
     try {
-      const writeResult = await client.createObservations(request)
-      if (memoDate) {
+      const writeResult = await write()
+      if (memoDate || reviewPreview) {
         setMemoStorageFailed(!clearQuickMemoDraft())
         setMemoDate(null)
       }
       setPendingConfirmation(null)
+      setPendingReview(undefined)
+      setContinuedBy(null)
       setResult(writeResult)
       setPhase('result')
     } catch (error) {
       if (error instanceof ApiError && [400, 404, 409, 422].includes(error.status)) {
         setPendingConfirmation(null)
+        if (reviewPreview) {
+          setPendingReview(undefined)
+          setReviewToken(reviewPreviousToken)
+          setMemoConfirmationPath(reviewPreviousToken)
+          setMemoStorageFailed(!(memoDate
+            ? saveQuickMemoDraft(text, memoDate, photos, null)
+            : clearQuickMemoDraft()))
+        }
         setConfirmError(errorMessage(error))
       } else {
         const retry = '这批记录可能已提交。请在本页重试确认写入，系统会核对同一批次。'
         setConfirmError(error instanceof ApiError ? `${error.message} ${retry}` : retry)
       }
       setPhase('preview')
+    }
+  }
+
+  async function resumeMemoReview() {
+    if (!reviewToken || resumePending) return
+    setResumePending(true)
+    setResumeError(null)
+    try {
+      const confirmation = await client.getMemoConfirmation(reviewToken)
+      if (confirmation.continued_by) {
+        setContinuedBy(confirmation.continued_by)
+        return
+      }
+      const failedIds = new Set(confirmation.result.failed.map((item) => item.client_draft_id))
+      const available = new Set(confirmation.available_media_ids)
+      setDrafts(confirmation.observations.filter((draft) => failedIds.has(draft.client_draft_id)).map((draft) => ({
+        ...draft,
+        photo_ids: [...new Set(draft.photo_ids.filter((id) => available.has(id)))],
+      })))
+      photos.forEach((photo) => { if (photo.file) URL.revokeObjectURL(photo.previewUrl) })
+      setPhotos(restoredPhotos(confirmation.source.photos.filter((photo) => available.has(photo.photo_id))))
+      setReviewPreviousToken(reviewToken)
+      setRecoveryToken(null)
+      setResult(null)
+      setPhase('preview')
+    } catch (error) {
+      setResumeError(errorMessage(error))
+    } finally {
+      setResumePending(false)
     }
   }
 
@@ -321,6 +436,14 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
     setPreviewIsStale(false)
     setTrip(null)
     setResult(null)
+    setRecoveryToken(null)
+    setRecovery(null)
+    setReviewPreview(null)
+    setReviewPreviousToken(null)
+    setReviewToken(null)
+    setContinuedBy(null)
+    setResumeError(null)
+    if (reviewToken || recoveryToken) setMemoConfirmationPath(null)
     setPhase('input')
   }
 
@@ -328,6 +451,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
     setDrafts([])
     setWarnings([])
     setTrip(null)
+    setReviewPreview(null)
     setConfirmError(null)
     setPreviewIsStale(false)
     setPhase('input')
@@ -373,7 +497,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
           </div>
 
           <NoteEditor
-            disabled={inputLocked}
+            disabled={inputLocked || sourceLocked}
             onChange={(value) => {
               setText(value)
               markSourceChanged()
@@ -384,12 +508,14 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
           <PhotoGrid
             disabled={inputLocked}
             drafts={phase === 'preview' || phase === 'confirming' ? drafts : []}
+            memoSource={!previewIsStale ? reviewPreview : null}
+            sourceLocked={sourceLocked}
             onAssignment={assignPhoto}
             onFiles={addFiles}
             onRemove={removePhoto}
             onRetry={retryPhoto}
             photos={photos}
-            tripAttachments={memoDate !== null}
+            tripAttachments={tripAttachments}
           />
 
           {parseError && (
@@ -408,7 +534,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
             <p className="warning-box" role="status">浏览器无法更新备忘恢复副本。原文仍在当前页面。</p>
           )}
 
-          {phase !== 'result' && !memoDate && (
+          {phase !== 'result' && !memoDate && !sourceLocked && !recovery && (
             <button className="button button--primary" disabled={!canParse} onClick={() => void parseInput()} type="button">
               {queryLimit !== null
                 ? recentQuery?.status === 'loading' ? '正在查询…' : '查询最近记录'
@@ -420,15 +546,25 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
               {phase !== 'parsing' && <span aria-hidden="true">→</span>}
             </button>
           )}
-          {phase !== 'result' && queryLimit === null && (text.trim() || memoDate) && (
+          {phase !== 'result' && queryLimit === null && !sourceLocked && !recovery && (text.trim() || memoDate) && (
             <button
-              className={`button button--${memoDate ? 'primary' : 'secondary'}`}
+              className={`button button--${tripAttachments ? 'primary' : 'secondary'}`}
               disabled={!canParse || !text.trim()}
-              onClick={() => void parseInput(true)}
+              onClick={() => void parseInput('quick_memo')}
               type="button"
             >
               {phase === 'parsing' && memoDate ? '正在整理快速备忘…'
                 : memoDate ? '重新整理快速备忘' : '整理快速备忘'}
+            </button>
+          )}
+          {phase !== 'result' && queryLimit === null && !sourceLocked && !recovery && (text.trim() || memoDate) && (
+            <button
+              className={`button button--${reviewPreview ? 'primary' : 'secondary'}`}
+              disabled={!canParse || !text.trim()}
+              onClick={() => void parseInput('memo_review')}
+              type="button"
+            >
+              {reviewPreview ? '重新整理备忘并核对来源' : '整理备忘并核对来源'}
             </button>
           )}
         </section>
@@ -463,16 +599,63 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
                 </ul>
               ) : <p>还没有观察记录</p>)}
             </div>
+          ) : recovery ? (
+            recovery.error ? (
+              <div className="error-box" role="alert">
+                <strong>备忘确认读取失败</strong>
+                <span>{recovery.error}</span>
+                <button className="button button--secondary" onClick={() => {
+                  setRecovery({ error: null })
+                  setRecoveryAttempt((attempt) => attempt + 1)
+                }} type="button">重试读取</button>
+                <button className="button button--secondary" onClick={resetWorkspace} type="button">返回记一笔</button>
+              </div>
+            ) : <p role="status">正在读取备忘确认结果…</p>
           ) : phase === 'result' && result ? (
-            <WriteResultPanel drafts={drafts} onReset={resetWorkspace} result={result} />
+            <WriteResultPanel drafts={drafts} onReset={resetWorkspace} resetDisabled={resumePending} result={result}>
+              {reviewPreview && reviewToken && (
+                <div className="memo-result-actions">
+                  {continuedBy ? (
+                    <a href={memoConfirmationPath(continuedBy)}>查看续办结果</a>
+                  ) : result.failed.length > 0 && (
+                    <button className="button button--primary" disabled={resumePending}
+                      onClick={() => void resumeMemoReview()} type="button">
+                      {resumePending ? '正在读取失败项…' : '续办失败项'}
+                    </button>
+                  )}
+                  {resumeError && <p className="error-box" role="alert">{resumeError}</p>}
+                  <a href={memoConfirmationPath(reviewToken)}>本批确认结果链接</a>
+                  <details className="memo-draft-source">
+                    <summary>查看已提交的工作稿与来源</summary>
+                    <ul>
+                      {drafts.map((draft) => (
+                        <li key={draft.client_draft_id}>
+                          <strong>{draft.species_label ?? '待确认物种'}（{draft.client_draft_id}）</strong>
+                          <p>{[draft.obs_date, draft.time_of_day, draft.place].filter(Boolean).join(' · ')}</p>
+                          <p>{draft.raw_note}</p>
+                          {draft.photo_ids.map((id, index) => {
+                            const photo = reviewPreview.photos.find((item) => item.photo_id === id)
+                            return <p key={`${id}-${index}`}>提交照片：{photo
+                              ? <a href={photo.url}>{photo.original_filename}</a>
+                              : '本备忘之外的照片'}</p>
+                          })}
+                          <MemoDraftSource draftId={draft.client_draft_id} preview={reviewPreview} />
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                </div>
+              )}
+            </WriteResultPanel>
           ) : drafts.length > 0 || (phase === 'preview' && warnings.length > 0) ? (
             <div className="preview-content">
-              {trip && (
+              {sourceLocked && <p role="status">正在续办上一批失败项。原文及来源已保留。</p>}
+              {trip && !sourceLocked && (
                 <div className="trip-summary">
                   <strong>本次出行</strong>
                   <span>
                     {trip.obs_date ?? '日期待补'} · {trip.place ?? '地点待补'} · {trip.time_of_day ?? '时段待补'}
-                    {' · '}{trip.timezone} · {mediaIds.length} 张出行附件
+                    {' · '}{trip.timezone} · {mediaIds.length} 张{tripAttachments ? '出行附件' : '照片'}
                   </span>
                   <button
                     className="button button--secondary"
@@ -507,16 +690,17 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
                     draft={draft}
                     index={index}
                     key={draft.client_draft_id}
+                    memoSource={reviewPreview && <MemoDraftSource draftId={draft.client_draft_id} preview={reviewPreview} />}
                     onChange={updateDraft}
                     photos={photos}
-                    tripAttachments={memoDate !== null}
+                    tripAttachments={tripAttachments}
                   />
                 ))}
               </div>
 
               {confirmError && (
                 <div className="error-box" role="alert">
-                  <strong>{pendingConfirmation ? '暂未收到写入结果' : '写入失败'}</strong>
+                  <strong>{retryPending ? '暂未收到写入结果' : '写入失败'}</strong>
                   <span>{confirmError}</span>
                 </div>
               )}
@@ -528,21 +712,22 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
                   <div>
                     <strong>即将写入 {drafts.length} 条记录</strong>
                     <span>
-                      {memoDate ? `${unassignedCount} 张出行附件` : (
+                      {tripAttachments ? `${unassignedCount} 张出行附件` : (
                         <>{assignedMedia.size} 张照片已归属
-                          {unassignedCount > 0 ? `，${unassignedCount} 张仅保留在本批次` : ''}</>
+                          {unassignedCount > 0 && (reviewPreview
+                            ? `，${unassignedCount} 张仍待分配` : `，${unassignedCount} 张仅保留在本批次`)}</>
                       )}
                     </span>
                   </div>
                   <div className="confirm-bar__actions">
-                    <button
+                    {!sourceLocked && <button
                       className="button button--secondary"
                       disabled={inputLocked}
                       onClick={() => document.getElementById('observation-note')?.focus()}
                       type="button"
                     >
                       继续修改
-                    </button>
+                    </button>}
                     <button
                       className="button button--primary"
                       disabled={!canConfirm}
@@ -550,9 +735,10 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
                       type="button"
                     >
                       {phase === 'confirming' ? '正在写入…' :
-                        pendingConfirmation ? '重试确认写入' : `确认写入 ${drafts.length} 条`}
+                        retryPending ? '重试确认写入' : `确认写入 ${drafts.length} 条`}
                     </button>
                   </div>
+                  {reviewToken && <a href={memoConfirmationPath(reviewToken)}>本批确认结果链接</a>}
                 </div>
               )}
             </div>

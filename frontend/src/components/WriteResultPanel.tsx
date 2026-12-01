@@ -1,12 +1,15 @@
+import type { ReactNode } from 'react'
 import type { BatchWriteResult, DraftObservation } from '../api/types.ts'
 
 interface WriteResultPanelProps {
   result: BatchWriteResult
   drafts: DraftObservation[]
   onReset: () => void
+  children?: ReactNode
+  resetDisabled?: boolean
 }
 
-export function WriteResultPanel({ result, drafts, onReset }: WriteResultPanelProps) {
+export function WriteResultPanel({ result, drafts, onReset, children, resetDisabled }: WriteResultPanelProps) {
   const labelFor = (clientDraftId: string) =>
     drafts.find((draft) => draft.client_draft_id === clientDraftId)?.species_label ?? '待确认物种'
   const state = result.created.length === 0 ? 'failed' : result.failed.length > 0 ? 'partial' : 'completed'
@@ -58,7 +61,8 @@ export function WriteResultPanel({ result, drafts, onReset }: WriteResultPanelPr
         </section>
       )}
 
-      <button className="button button--primary" onClick={onReset} type="button">
+      {children}
+      <button className={`button button--${children ? 'secondary' : 'primary'}`} disabled={resetDisabled} onClick={onReset} type="button">
         记录下一次观察
       </button>
     </div>
