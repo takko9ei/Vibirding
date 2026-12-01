@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from ..schemas import (
+    QUICK_MEMO_PENDING_REVIEW,
     BatchWriteResult,
     DraftObservation,
     Observation,
@@ -162,6 +163,8 @@ class ObservationRepository:
             identity_status = "confirmed" if catalog_id is not None else "pending_review"
             if catalog_id is None:
                 unresolved_species_id, species_id = species_id, None
+        elif draft.species_label and draft.species_label.strip() and QUICK_MEMO_PENDING_REVIEW in draft.flags:
+            identity_status = "pending_review"
 
         self._session.add(
             ObservationRow(

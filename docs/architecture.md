@@ -17,7 +17,8 @@
 **2.1–2.6 和 3.1–3.12 已完成并提交。** 3.12 随 PR #1 合并至 `v2`，合并提交
 `622401d` 是第 4 步复验基线，`5ac62b3` 为已标记的 `v2.0`。v2 遗留项 W1–W7 已随
 `2225360` 提交，发布证据见 [发布候选报告](handover/DEVELOPMENT_STATUS.md)。D3 回填与复核
-已随 PR #9 合并。当前切片为 **v3 B2 访问控制**，范围以本文 §6.21 和第 10 节为准。
+已随 PR #9 合并，**v3 C3 快速备忘解析**已随 PR #10 合并。当前切片为 **v3 B2 访问控制**，
+范围以本文 §6.22 和第 10 节为准（C3 契约见 §6.21）。
 
 v1 真实 `data/` 为空，不导入 v1 文件。D3 的回填与复核使用 PostgreSQL 中已有的身份状态。
 
@@ -132,6 +133,7 @@ Vibirding/
 │   ├── tools/                            # 继承并后续扩展批量能力
 │   ├── services/
 │   │   ├── parse.py                      # 第 2.1/2.2 步：文本拆分和照片预处理
+│   │   ├── quick_memo.py                 # C3：单次出行上下文与快速备忘拆分
 │   │   ├── taxonomy.py                   # 第 2.3/3.7 步：名录导入、解析和 Web 查询
 │   │   ├── matching.py                   # 第 2.3 步：只读图文匹配计划
 │   │   ├── assembly.py                   # 第 2.5 步：组装预览并生成未匹配照片草稿
@@ -169,7 +171,8 @@ Vibirding/
     ├── check_v3_b4_backup.py              # B4：隔离实例和合成数据验收 T-20
     ├── check_v3_d3_life_list.py           # D3：迁移、T-15/T-16 与浏览器验收
     ├── backfill_observation_identity.py  # D3 追加：本地预演与显式应用
-    └── check_v3_d3_identity_review.py     # D3 追加：隔离库回填、复核及浏览器验收
+    ├── check_v3_d3_identity_review.py     # D3 追加：隔离库回填、复核及浏览器验收
+    └── check_v3_c3_quick_memo.py         # C3：S-01 金标准与隔离库确认验收
 ```
 
 ---
@@ -321,6 +324,14 @@ MediaUploadResponse
 ParseRequest
   text: str
   media_ids: list[UUID]
+  mode?: "quick_memo"
+  reference_date?: ISO date           # 只用于快速备忘按原提交日重编
+
+QuickMemoParseResult extends ParseResult
+  memo_status: "parsed" | "unparsed"
+  raw_text: str
+  trip: {place, obs_date, time_of_day, timezone: "Asia/Tokyo", reference_date}
+  media_ids: list[UUID]               # 全部是出行附件
 
 ObservationCreateRequest
   text: str
@@ -415,6 +426,7 @@ NULL。`photos` 行代表已经由上传阶段保存到文件系统的媒体元�
 | `services/taxonomy.py` | 第 2.3/3.7 步：eBird 名录适配/导入、名称映射，以及给 Web 使用的本地名录查询。 |
 | `services/media.py` | 第 3.1 步 / B4：流式限制上传大小、校验 JPEG、按 SHA-256 保存并去重，提供磁盘定位、旧路径兼容与对外 URL。 |
 | `services/parse.py` | 第 2.1/2.2 步：文本拆分、照片预处理与草稿构造；解析阶段不写 observations。 |
+| `services/quick_memo.py` | C3：引用原文拆分观测、解析出行上下文和数量、调用本地名录；产生待确认工作稿。 |
 | `tools/bird_id.py` | 保留 v1 `run()` 文本工具契约，并提供结构化 `identify()` 给批处理服务复用。 |
 | `services/matching.py` | 第 2.3 步：按 `species_id` 关联图文，只输出可解释的 dry-run 方案。 |
 | `services/batch.py` | 第 2.4 步：验证明确确认、锁定媒体、创建 session，以 savepoint 逐条写入并汇总 created/failed。 |
@@ -848,7 +860,7 @@ GET /api/species?q=<query>&limit=20
 - Compose 根据 PostgreSQL TCP 健康状态启动 `app`，再使用 `/readyz` 检查应用健康。
   复用 `vibirding_postgres_data`，新增 `vibirding_media_data` 挂载在镜像固定的 `/app/media`。
   应用以固定非 root UID/GID `10001` 运行，卷内文件可跨镜像构建继续访问。B2 起部署监听和
-  端口遵循 §6.21。凭证通过环境变量注入，变量用法见 [README](../README.md)。
+  端口遵循 §6.22。凭证通过环境变量注入，变量用法见 [README](../README.md)。
 
 ### 6.17 B3 Web 诊断与日志契约
 
@@ -968,7 +980,8 @@ GET /api/species?q=<query>&limit=20
   按 `species_id` 解析时不用 `unresolved_species_id` 作为替代。其余记录保持原状态。
 - 明确确认的新批次：提交非空 ID 且当前名录有该行时为 `confirmed`，展示标签仍来自草稿。
   提交 ID 找不到时为 `pending_review`，保留提交 UUID 于 `unresolved_species_id`，外键
-  `species_id` 留空。无提交 ID 时为 `unmapped`；v1 单条写入无规范 ID，沿用此默认值。
+  `species_id` 留空。无提交 ID 时为 `unmapped`，§6.21 的快速备忘待复核例外；
+  v1 单条写入无规范 ID，沿用此默认值。
   新批次已采用明确的身份契约，旧行产生于旧语义，先保守分类。草稿 `needs_confirmation`
   和历史 flags 不直接决定身份。已有 PATCH 改为另一有效 ID 时设为 `pending_review`，用
   已有方式清除 ID 或改写为自由标签时设为 `unmapped`，相同 ID 的编辑和非身份编辑保留状态。
@@ -1012,7 +1025,35 @@ GET /api/species?q=<query>&limit=20
   的恢复工具还原到空数据库及媒体根，在启动 D3 前对恢复库运行 D3 的 `alembic upgrade head`。
   D3 的导出与恢复在 `0005` 下继续使用格式 1。
 
-### 6.21 B2 私有入口访问控制契约
+### 6.21 C3 快速备忘解析契约
+
+- 以 2026-11-30 的 S-01 工单为本切片范围。审计计划的跨设备 memo 持久化和独立出行
+  实体仍待后续定稿。本片的一次出行是预览所共享的上下文，确认后以现有 session、原文、
+  观测及批次媒体关联记录。数据库迁移 head 仍为 `0005`。
+- 在 `POST /api/parse` 用可选 `mode="quick_memo"` 选择快速备忘，要求非空正文。
+  媒体 ID 先按 §6.10 校验，随后只保留为出行附件，不定位文件、不调用照片识别、不归属
+  任何观测。省略 mode 时返回原 v2 响应并沿用原行为。快速备忘返回 §4.2 的出行、原文、
+  媒体 ID 和草稿，解析请求不写业务表。
+- 默认参考日是提交时的 Asia/Tokyo 公历日期；重编可传 `reference_date` 重用原参考日。
+  规则层识别分隔清楚的备忘头、MMDD 最近不晚于参考日的有效日期、ISO 日期、今天/昨天和
+  明确的时间区间。首行只有日期和一个未维护的词时，交由模型按原文拆分，避免把观测当作备忘头。
+  地点先由用户维护的名称/别名表解释，未找到时保留字面值并提示核对。
+  观测统一继承此次出行上下文。
+- DeepSeek 用独立的结构化返回工具拆出连续原文片段、显式物种名称与共享上下文字面值。
+  除已识别的备忘头外，按顺序校验片段覆盖正文（允许只隔空白），共享值与物种名必须
+  出自原文。规则层从可信原文读取明确的数量，模糊数量保持 `count=null` 与
+  `count_many` 或 `count_unknown` flag。描述条目保留完整片段，未识别物种为空。
+  物种经本地版本化名录精确解析；无唯一精确命中时保持原名、空 ID、`needs_confirmation=true`
+  及 `quick_memo_pending_review` 标记。显式确认后，此标记配合非空标签和空 ID
+  写为 D3 的 `pending_review`，描述条目仍为 `unmapped`。
+- 模型不可用、格式错误或片段校验失败时返回 200，`memo_status="unparsed"`，
+  原文逐字保留、观测草稿为空，用户可编辑、重试或撤销。Web 在发送快速备忘请求前，
+  将原文、已上传附件与参考日保留于当前浏览器，刷新可恢复，确认成功或清空输入与附件后清除。
+  撤销整理只丢弃预览，仍可编辑原文。恢复后可重新整理，共享出行字段的修改同步到所有草稿。
+  确认沿用 §6.11 的令牌快照，快速备忘待重试的快照也随浏览器副本恢复。已入库观测编辑
+  沿用 §6.13 的版本锁。
+
+### 6.22 B2 私有入口访问控制契约
 
 - 按 Q-03，测试和个人部署通过受保护的私有 HTTPS 网关授权访问。Compose 提供 Tailscale
   Serve，部署方将网关节点的 TCP 443 限定给获准的设备或身份。应用内登录和公开入口排除在本切片范围外。
@@ -1182,7 +1223,7 @@ React 实现应以共享设计 token 和可复用业务组件表达上述设计�
 - 上传、parse 和 confirm 的错误都在对应区域持久显示可恢复提示，不能只用瞬时 toast。首次确认
   生成 UUID 并保存本页内的请求快照。网络中断、30 秒请求超时或无法判定是否提交的响应保留快照并暂时
   禁用输入和草稿修改，用户显式点击「重试确认写入」时原样重发。确认成功或收到明确拒绝后
-  清除快照。离开或刷新页面会结束该页面的确认上下文。
+  清除快照。常规整理的页面确认上下文在离开或刷新时结束；快速备忘按 §6.21 恢复待重试快照。
 - 组件边界至少拆为 `NoteEditor`、`PhotoGrid`、`DraftCard` 和 `WriteResultPanel`；页面负责状态编排，
   API client 继续只负责 HTTP。前端测试通过可注入的 client 覆盖纯文本、纯照片、混合、上传失败、
   parse 失败重试、草稿/照片编辑、显式确认、部分成功和 pending 防重复提交。
@@ -1296,6 +1337,14 @@ S4 的离线自检在零环境变量下运行，针对上传和轮询用例同�
 - 3.8 还必须重新运行 3.1–3.7 HTTP 回归、2.1–2.5 服务回归、migration、v1 自检和离线 eval。
   验收中发现缺陷可以在本切片修复并回归，但不得借机增加新 API。
 
+### C3 快速备忘
+
+- `PYTHONPATH=. python scripts/check_v3_c3_quick_memo.py --offline-only` 使用固定模型响应与
+  名录夹具，通过 HTTP 验证 S-01 九条草稿及降级原文，无需 PostgreSQL。
+- 省略 `--offline-only` 时使用隔离 PostgreSQL schema 额外验证附件、确认、重放、编辑版本锁
+  和 D3 待复核。可用 `--sample-dir` 读取原样本正文与两张 JPEG。两个模式都使用 mock，
+  真实模型、照片识别及 eBird 调用均为零。
+
 ---
 
 ## 10. 唯一权威实施计划
@@ -1337,7 +1386,8 @@ S4 的离线自检在零环境变量下运行，针对上传和轮询用例同�
 | v3 B4 备份与恢复 | 已提交并推送（`1821d36`） | §6.19 可换根媒体定位、加密整包导出、隔离校验和空目标恢复。覆盖 R-20。 | T-20 32/32。离线 13/13、6/6，API 47/47、读取 42/42，前端 28/28、类型检查、lint、构建、三档浏览器 15/15，B3 40/40，C1/C2 对比 Web 25/25、CLI 12/12。真实镜像构建和 Compose 验证待补。 |
 | v3 D3 生涯清单 | **本地等价验收通过，待 Muse 审查** | §6.20 身份状态和暂行回填、规范 ID 聚合、日期口径、未知分组与深链。覆盖 R-15、R-16。 | T-15 8/8、T-16 11/11、旧包恢复升级与回滚 5/5。v1/v2 eval 13/13、6/6，API 47/47、读取 42/42，迁移 36/36，前端 28/28、类型检查、lint、构建、三档浏览器 15/15，B3 40/40，C1/C2 对比 Web 25/25、CLI 12/12，C2 T-05 11/11、T-06 17/17、T-07 6/6，B4 T-20 32/32。 |
 | v3 D3 回填与复核 | 已合并（PR #9，`8ee2287`） | §6.20 来源分档、显式回填工具、待复核分组和批量确认。 | 隔离库回填 9/9、复核 8/8、三档浏览器复核 3/3。v1/v2 eval 13/13、6/6，API 47/47，T-15 8/8、T-16 11/11、旧包恢复升级与回滚 5/5，前端 28/28、类型检查、lint、构建及三档浏览器总验收 15/15。 |
-| v3 B2 访问控制 | **本机等价验收通过，待 Muse 审查** | §6.21 私有网关、整站同源、原件无旁路。覆盖 R-21 的访问控制。 | 本机 T-21 等价验收 40/40，v1/v2 eval 13/13、6/6。Compose 配置校验通过，实际容器部署、tailnet 授权和真机验收待测试环境验证。 |
+| v3 B2 访问控制 | **本机等价验收通过，待 Muse 审查** | §6.22 私有网关、整站同源、原件无旁路。覆盖 R-21 的访问控制。 | 本机 T-21 等价验收 40/40，v1/v2 eval 13/13、6/6。Compose 配置校验通过，实际容器部署、tailnet 授权和真机验收待测试环境验证。 |
+| v3 C3 快速备忘解析 | **本地验收通过，待 Muse 审查** | §6.21，按 S-01 工单实现快速备忘与 v2 确认接线。 | S-01 9/9，整段降级保真，真实 provider 调用 0。隔离库确认、重放、版本锁与 D3 待复核通过。v1/v2 eval 13/13、6/6，C1/C2/D3、API 总验收 47/47、前端 31/31、三档浏览器 15/15 通过。 |
 
 C2 本机验收通过 `dpkg -x` 解包 PostgreSQL 16.15，以一次性数据目录和仅监听 loopback 的端口
 运行。API 与浏览器使用本地 Uvicorn、Vite、Playwright Chromium、桩与合成数据。B3 另用隔离

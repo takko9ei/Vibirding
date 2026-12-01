@@ -7,6 +7,13 @@ interface DraftCardProps {
   photos: LocalPhoto[]
   disabled: boolean
   onChange: (draft: DraftObservation) => void
+  tripAttachments?: boolean
+}
+
+const flagLabels: Record<string, string> = {
+  count_many: '很多（未记录确切数量）',
+  count_unknown: '数量未确定',
+  quick_memo_pending_review: '物种名录未唯一匹配，待复核',
 }
 
 const sourceLabels: Record<string, string> = {
@@ -21,7 +28,7 @@ function nullable(value: string): string | null {
   return clean || null
 }
 
-export function DraftCard({ draft, index, photos, disabled, onChange }: DraftCardProps) {
+export function DraftCard({ draft, index, photos, disabled, onChange, tripAttachments }: DraftCardProps) {
   const assignedPhotos = photos.filter(
     (photo) => photo.upload && draft.photo_ids.includes(photo.upload.media_id),
   )
@@ -40,7 +47,7 @@ export function DraftCard({ draft, index, photos, disabled, onChange }: DraftCar
       {(draft.needs_confirmation || draft.flags.length > 0) && (
         <div className="warning-box" role="status">
           {draft.needs_confirmation && <strong>这条记录需要你确认</strong>}
-          {draft.flags.length > 0 && <span>标记：{draft.flags.join('、')}</span>}
+          {draft.flags.length > 0 && <span>标记：{draft.flags.map((flag) => flagLabels[flag] ?? flag).join('、')}</span>}
         </div>
       )}
 
@@ -76,6 +83,7 @@ export function DraftCard({ draft, index, photos, disabled, onChange }: DraftCar
               onChange({
                 ...draft,
                 count: event.target.value === '' ? null : Number(event.target.value),
+                flags: draft.flags.filter((flag) => flag !== 'count_many' && flag !== 'count_unknown'),
               })
             }
             type="number"
@@ -127,18 +135,18 @@ export function DraftCard({ draft, index, photos, disabled, onChange }: DraftCar
         </label>
       </div>
 
-      <div className="draft-photos">
+      {!tripAttachments && <div className="draft-photos">
         <strong>关联照片 · {assignedPhotos.length}</strong>
         {assignedPhotos.length > 0 ? (
           <div className="draft-photos__list">
             {assignedPhotos.map((photo) => (
-              <img alt={photo.file.name} key={photo.localId} src={photo.previewUrl} />
+              <img alt={photo.name} key={photo.localId} src={photo.previewUrl} />
             ))}
           </div>
         ) : (
           <span>暂无照片，可在左侧照片卡片中调整归属。</span>
         )}
-      </div>
+      </div>}
     </article>
   )
 }

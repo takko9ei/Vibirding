@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Protocol
 from uuid import UUID
 
+from ..db.models import PhotoRow
 from ..db.repository import PhotoRepository
 from ..db.session import SessionFactory
 from ..schemas import DraftObservation, ParseResult, PhotoIdentification, PhotoInput
@@ -28,6 +29,20 @@ class ParseMediaNotFoundError(ParsePreviewError):
         self.media_ids = list(media_ids)
         shown = ", ".join(str(media_id) for media_id in media_ids)
         super().__init__(f"找不到以下媒体：{shown}")
+
+
+def load_preview_media(
+    session_factory: SessionFactory, media_ids: list[UUID]
+) -> list[PhotoRow]:
+    """Validate and return media in request order for both preview modes."""
+    if not media_ids:
+        return []
+    with session_factory() as session:
+        rows_by_id = PhotoRepository(session).get_many(media_ids)
+        missing = [media_id for media_id in media_ids if media_id not in rows_by_id]
+        if missing:
+            raise ParseMediaNotFoundError(missing)
+        return [rows_by_id[media_id] for media_id in media_ids]
 
 
 class ParsePreviewService:
@@ -70,17 +85,9 @@ class ParsePreviewService:
         return self._assembly.assemble(drafts, identifications)
 
     def _load_photo_inputs(self, media_ids: list[UUID]) -> list[PhotoInput]:
-        if not media_ids:
-            return []
-        with self._session_factory() as session:
-            rows_by_id = PhotoRepository(session).get_many(media_ids)
-            missing = [media_id for media_id in media_ids if media_id not in rows_by_id]
-            if missing:
-                raise ParseMediaNotFoundError(missing)
-            inputs = []
-            for media_id in media_ids:
-                row = rows_by_id[media_id]
-                path = self._media_paths.locate(row.content_hash, row.storage_path, row.size_bytes)
-                if path is not None:
-                    inputs.append(PhotoInput(photo_id=media_id, image_path=str(path)))
-            return inputs
+        inputs = []
+        for row in load_preview_media(self._session_factory, media_ids):
+            path = self._media_paths.locate(row.content_hash, row.storage_path, row.size_bytes)
+            if path is not None:
+                inputs.append(PhotoInput(photo_id=row.id, image_path=str(path)))
+        return inputs

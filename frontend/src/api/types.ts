@@ -33,6 +33,8 @@ export interface PhotoDraft {
 export interface ParseRequest {
   text: string
   media_ids: UUID[]
+  mode?: 'quick_memo'
+  reference_date?: ISODate
 }
 
 export interface ParseResult {
@@ -40,6 +42,19 @@ export interface ParseResult {
   unmatched_photos: PhotoDraft[]
   warnings: string[]
   job_status: 'completed'
+}
+
+export interface QuickMemoParseResult extends ParseResult {
+  memo_status: 'parsed' | 'unparsed'
+  raw_text: string
+  trip: {
+    place: string | null
+    obs_date: ISODate | null
+    time_of_day: string | null
+    timezone: 'Asia/Tokyo'
+    reference_date: ISODate
+  }
+  media_ids: UUID[]
 }
 
 export interface ObservationCreateRequest {

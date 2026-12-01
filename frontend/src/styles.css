@@ -1264,6 +1264,17 @@ dialog::backdrop {
   gap: var(--space-3);
 }
 
+.trip-summary {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: var(--border-light);
+  border-radius: var(--radius-medium);
+  background: var(--color-surface);
+  overflow-wrap: anywhere;
+}
+
 .draft-card {
   min-width: 0;
   padding: var(--space-3);

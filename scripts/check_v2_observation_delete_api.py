@@ -200,7 +200,9 @@ with TemporaryDirectory(prefix="vibirding-observation-delete-") as temp_dir:
             check("无 session 的 v1 记录也可删除", legacy_deleted.status_code == 204 and legacy_deleted.content == b"")
             last_deleted = client.delete(f"/api/observations/{keep_id}")
             check("原 session 最后一条 observation 可删除", last_deleted.status_code == 204)
-            check("全部 observation 删除后列表为空", client.get("/api/observations").json() == {"items": []})
+            empty = client.get("/api/observations")
+            check("全部 observation 删除后列表为空",
+                  empty.status_code == 200 and empty.json() == {"items": [], "next_cursor": None, "has_more": False})
 
             with session_factory() as session:
                 session_row = session.get(SessionRow, UUID(session_id))

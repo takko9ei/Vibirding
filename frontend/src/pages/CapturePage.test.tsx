@@ -1,8 +1,8 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from '../api/client.ts'
-import type { DraftObservation, ObservationSummary, ParseResult } from '../api/types.ts'
+import type { DraftObservation, ObservationSummary, ParseResult, QuickMemoParseResult } from '../api/types.ts'
 import { CapturePage } from './CapturePage.tsx'
 
 const mediaId = '00000000-0000-0000-0000-000000000101'
@@ -71,10 +71,108 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  localStorage.clear()
   vi.restoreAllMocks()
 })
 
 describe('CapturePage', () => {
+  it('recovers an unparsed quick memo and its trip attachments after reload', async () => {
+    const user = userEvent.setup()
+    const text = '  1129 登户 早8-12\n一只家燕\n '
+    const trip = {
+      place: '登户', obs_date: '2026-11-29', time_of_day: '08:00–12:00',
+      timezone: 'Asia/Tokyo', reference_date: '2026-11-30',
+    } as const
+    const quickMemo: QuickMemoParseResult = {
+      ...parsed, raw_text: text, trip, media_ids: [mediaId], memo_status: 'unparsed',
+      draft_observations: [], warnings: ['原文已保留，可以修改或重新整理。'],
+    }
+    const client = makeClient({
+      parse: vi.fn().mockResolvedValueOnce(quickMemo).mockResolvedValueOnce({
+        ...quickMemo, memo_status: 'parsed', warnings: [], draft_observations: [draft],
+      }),
+    })
+    const page = render(<CapturePage client={client} />)
+    fireEvent.change(screen.getByLabelText('观察笔记'), { target: { value: text } })
+    await user.upload(screen.getByLabelText('选择照片'), photo())
+    await screen.findByText('已上传')
+    await user.click(screen.getByRole('button', { name: '整理快速备忘' }))
+    await screen.findByText('原文已保留，可以修改或重新整理。')
+    expect(client.parse).toHaveBeenCalledWith({
+      mode: 'quick_memo', text, media_ids: [mediaId], reference_date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+    })
+    expect(screen.queryByRole('button', { name: /确认写入/ })).toBeNull()
+    page.unmount()
+
+    render(<CapturePage client={client} />)
+    expect(screen.getByLabelText<HTMLTextAreaElement>('观察笔记').value).toBe(text)
+    expect(screen.getByRole('img', { name: 'bird.jpg' }).getAttribute('src')).toBe('/media/abc.jpg')
+    await user.click(screen.getByRole('button', { name: '重新整理快速备忘' }))
+    expect(vi.mocked(client.parse).mock.calls[1]).toEqual(vi.mocked(client.parse).mock.calls[0])
+    await screen.findByRole('button', { name: '确认写入 1 条' })
+    expect(screen.queryByLabelText('照片归属')).toBeNull()
+    await user.click(screen.getByRole('button', { name: '撤销整理' }))
+    expect(screen.getByLabelText<HTMLTextAreaElement>('观察笔记').value).toBe(text)
+    expect(screen.queryByRole('button', { name: /确认写入/ })).toBeNull()
+    expect(client.createObservations).not.toHaveBeenCalled()
+  })
+
+  it('replays the same edited quick memo confirmation after reload', async () => {
+    const user = userEvent.setup()
+    const trip = {
+      place: draft.place, obs_date: draft.obs_date, time_of_day: draft.time_of_day,
+      timezone: 'Asia/Tokyo', reference_date: '2026-11-30',
+    } as const
+    const client = makeClient({
+      parse: vi.fn().mockResolvedValue({
+        ...parsed, trip, memo_status: 'parsed', raw_text: '家燕和鹗', media_ids: [],
+        draft_observations: [draft, { ...draft, client_draft_id: 'draft-2', species_label: '鹗' }],
+      }),
+      createObservations: vi.fn()
+        .mockRejectedValueOnce(new DOMException('Timed out', 'TimeoutError'))
+        .mockResolvedValueOnce({ session_id: mediaId, created: [], failed: [] }),
+    })
+    const page = render(<CapturePage client={client} />)
+    await user.type(screen.getByLabelText('观察笔记'), '家燕和鹗')
+    await user.click(screen.getByRole('button', { name: '整理快速备忘' }))
+    const confirm = await screen.findByRole('button', { name: '确认写入 2 条' })
+    const [firstPlace, secondPlace] = screen.getAllByLabelText<HTMLInputElement>('地点')
+    fireEvent.change(firstPlace, { target: { value: '登户' } })
+    expect(secondPlace.value).toBe('登户')
+    await user.click(confirm)
+    await screen.findByRole('button', { name: '重试确认写入' })
+    page.unmount()
+
+    render(<CapturePage client={client} />)
+    expect(screen.getByLabelText<HTMLTextAreaElement>('观察笔记').disabled).toBe(true)
+    expect(screen.getByText(/2026-09-07 · 登户 · 傍晚 · Asia\/Tokyo/)).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '重试确认写入' }))
+    await screen.findByText('这批记录未能写入')
+    expect(vi.mocked(client.createObservations).mock.calls[1]).toEqual(vi.mocked(client.createObservations).mock.calls[0])
+  })
+
+  it('starts a fresh capture after clearing both the quick memo and its attachment', async () => {
+    const user = userEvent.setup()
+    const client = makeClient({ parse: vi.fn().mockRejectedValue(new Error('模型超时')) })
+    const page = render(<CapturePage client={client} />)
+    const note = screen.getByLabelText('观察笔记')
+    fireEvent.change(note, { target: { value: '一只家燕' } })
+    await user.upload(screen.getByLabelText('选择照片'), photo())
+    await screen.findByText('已上传')
+    await user.click(screen.getByRole('button', { name: '整理快速备忘' }))
+    await screen.findByText('模型超时')
+
+    await user.clear(note)
+    expect(screen.getByRole('button', { name: '重新整理快速备忘' })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '移除' }))
+    expect(screen.getByRole('button', { name: '整理观察笔记' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '重新整理快速备忘' })).toBeNull()
+    page.unmount()
+    render(<CapturePage client={client} />)
+    expect(screen.getByLabelText<HTMLTextAreaElement>('观察笔记').value).toBe('')
+    expect(screen.queryByRole('img', { name: 'bird.jpg' })).toBeNull()
+  })
+
   it.each(['最近 10 条', '最近10条记录'])('shows a read-only list for %s', async (query) => {
     const user = userEvent.setup()
     const item: ObservationSummary = {
