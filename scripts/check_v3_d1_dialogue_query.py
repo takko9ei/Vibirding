@@ -305,8 +305,8 @@ def check_api(client, factory, model, fixture):
             error = ask(client, question, 502)
             boundary(f"模型输出拒绝：{question}",
                      error["category"] == "model" and "MODEL_PRIVATE_SENTINEL" not in error["detail"])
-        boundary("非查询与写入意图明确拒绝，并提示改写或 D2",
-                 "D2" in ask(client, WRITE, 400)["detail"]
+        boundary("非观鸟和缺少具体动作的写意图明确拒绝，并提示如何改写",
+                 "请说明" in ask(client, WRITE, 400)["detail"]
                  and "只支持" in ask(client, "天气怎么样？", 400)["detail"]
                  and "补充" in ask(client, "就那个", 400)["detail"])
         boundary("日期反向和互斥槽拒绝",
@@ -339,8 +339,8 @@ def check_browser(browser, base, width, fixture, checks):
         nav = page.get_by_role("navigation", name="主导航").get_by_role("link", name="对话查询")
         nav.click()
         page.reload()
-        question = page.get_by_role("textbox", name="想查什么？")
-        query = page.get_by_role("button", name="查询", exact=True)
+        question = page.get_by_role("textbox", name="想查询或修改什么？")
+        query = page.get_by_role("button", name="发送", exact=True)
         layout(page, "D1 question", nav, question)
         checks(f"{width}px 导航、刷新与输入可达", query.is_disabled())
 
@@ -398,7 +398,7 @@ def check_browser(browser, base, width, fixture, checks):
         page.get_by_role("button", name="重试").click()
         expect(available).to_be_visible()
         submit(WRITE)
-        expect(page.get_by_role("alert")).to_contain_text("D2")
+        expect(page.get_by_role("alert")).to_contain_text("请说明")
         expect(question).to_have_value(WRITE)
         expect(available).to_have_count(0)
         checks(f"{width}px 超时保留原问题与重试，写入拒绝", True)

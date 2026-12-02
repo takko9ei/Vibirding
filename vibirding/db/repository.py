@@ -7,7 +7,7 @@ from datetime import date, datetime
 from typing import Any, Sequence
 
 from pydantic import BaseModel
-from sqlalchemy import Select, case, exists, func, or_, select
+from sqlalchemy import Select, case, delete, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -257,8 +257,10 @@ class SpeciesRepository:
         ).all()
         return [_to_species(row) for row in rows]
 
-    def get_by_id(self, species_id: uuid.UUID) -> SpeciesRow | None:
+    def get_by_id(self, species_id: uuid.UUID, *, lock: bool = False) -> SpeciesRow | None:
         """Read one taxonomy row by its stable internal UUID."""
+        if lock:
+            return self._session.scalar(select(SpeciesRow).where(SpeciesRow.id == species_id).with_for_update(read=True))
         return self._session.get(SpeciesRow, species_id)
 
     def lock_key(self, species_id: uuid.UUID) -> uuid.UUID | None:
@@ -370,6 +372,24 @@ class OutingRepository:
         statement = select(OutingRow).order_by(OutingRow.created_at.desc(), OutingRow.id.desc())
         return list(self._session.scalars(statement))
 
+    def get_for_update(self, outing_id: uuid.UUID) -> OutingRow | None:
+        return self._session.scalar(select(OutingRow).where(OutingRow.id == outing_id).with_for_update())
+
+    def lock_batches(self, outing_id: uuid.UUID) -> list[SessionRow]:
+        statement = _outing_sessions(outing_id).order_by(SessionRow.id).with_for_update(of=SessionRow)
+        return list(self._session.scalars(statement))
+
+    def membership(self, outing_id: uuid.UUID) -> dict[uuid.UUID, uuid.UUID]:
+        statement = _outing_sessions(outing_id).with_only_columns(SessionRow.id, SessionRow.outing_memo_id)
+        return dict(self._session.execute(statement).tuples().all())
+
+    def delete_group(self, outing: OutingRow, batches: list[SessionRow]) -> None:
+        for batch in batches:
+            batch.outing_memo_id = None
+        self._session.flush()
+        self._session.execute(delete(OutingMemoRow).where(OutingMemoRow.outing_id == outing.id))
+        self._session.delete(outing)
+        self._session.flush()
     def add_memo(self, outing_id: uuid.UUID, first_session: SessionRow) -> None:
         # The first confirmed session supplies the memo ID and original text.
         self._session.add(OutingMemoRow(id=first_session.id, outing_id=outing_id))

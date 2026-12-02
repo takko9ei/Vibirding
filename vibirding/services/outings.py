@@ -1,10 +1,12 @@
 """Outing contracts and explicit creation."""
 
+from contextlib import nullcontext
 from datetime import date, datetime, timezone
 from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, StringConstraints, field_validator
+from sqlalchemy.orm import Session
 
 from ..db.models import OutingRow
 from ..db.repository import OutingRepository
@@ -95,11 +97,37 @@ class OutingWriteService:
     def __init__(self, session_factory: SessionFactory) -> None:
         self._session_factory = session_factory
 
-    def create_outing(self, request: OutingCreateRequest) -> OutingSummary:
-        with self._session_factory.begin() as session:
-            row = OutingRepository(session).create_or_get(
+    def create_outing(self, request: OutingCreateRequest, *, session: Session | None = None) -> OutingSummary:
+        with self._session_factory.begin() if session is None else nullcontext(session) as db:
+            row = OutingRepository(db).create_or_get(
                 request.outing_id, datetime.now(timezone.utc), request.title, request.place, request.obs_date,
             )
             if (row.title, row.place, row.obs_date) != (request.title, request.place, request.obs_date):
                 raise OutingConflictError
             return OutingSummary.from_row(row)
+
+    @staticmethod
+    def update_outing(session: Session, expected: OutingSummary, changes: dict) -> None:
+        row = OutingWriteService._lock_expected(session, expected)
+        for field, value in changes.items():
+            setattr(row, field, value)
+        session.flush()
+
+    @staticmethod
+    def delete_outing(session: Session, expected: OutingSummary, membership: dict[UUID, UUID]) -> None:
+        row = OutingWriteService._lock_expected(session, expected)
+        repository = OutingRepository(session)
+        batches = repository.lock_batches(row.id)
+        # A continuation can commit while waiting for its previous batch's lock.
+        if {batch.id for batch in batches} != membership.keys() or repository.membership(row.id) != membership:
+            raise OutingConflictError
+        repository.delete_group(row, batches)
+
+    @staticmethod
+    def _lock_expected(session: Session, expected: OutingSummary) -> OutingRow:
+        row = OutingRepository(session).get_for_update(expected.outing_id)
+        if row is None:
+            raise OutingNotFoundError
+        if OutingSummary.from_row(row) != expected:
+            raise OutingConflictError
+        return row

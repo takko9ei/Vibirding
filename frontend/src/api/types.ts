@@ -19,7 +19,30 @@ export interface DialogueContinuation {
   selections: Partial<Record<DialogueSlot, string | null>>
 }
 
-export type DialogueRequest = { question: string } | { continuation: DialogueContinuation; cursor?: string }
+export type DialogueRequest =
+  | { question: string }
+  | { continuation: DialogueContinuation; cursor?: string }
+  | { selection_token: UUID; value: string }
+
+export type DialogueWriteKind = `${'create' | 'update' | 'delete'}_${'observation' | 'outing'}`
+export type DialogueWriteValues = Record<string, string | number | null>
+
+export interface DialogueWritePreview {
+  status: 'preview'
+  preview_token: UUID
+  kind: DialogueWriteKind
+  target_id: UUID | null
+  before: DialogueWriteValues
+  after: DialogueWriteValues
+  summary: DialogueWriteValues
+}
+
+export interface DialogueWriteConfirmed {
+  status: 'confirmed'
+  kind: DialogueWriteKind
+  target_id: UUID
+  executed_at: ISODateTime
+}
 
 export interface DialogueConditions {
   kind: DialogueReadKind
@@ -45,7 +68,12 @@ export type DialogueResponse = {
   slot: DialogueSlot
   candidates: { value: string; label: string; detail: string | null }[]
   continuation: DialogueContinuation
-}
+} | {
+  status: 'write_clarification'
+  slot: DialogueSlot | 'observation_id' | 'change_place' | 'change_species_id'
+  candidates: { value: string; label: string; detail: string | null }[]
+  selection_token: UUID
+} | DialogueWritePreview
 
 export interface MediaUploadResponse {
   media_id: UUID

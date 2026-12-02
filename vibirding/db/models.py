@@ -28,6 +28,25 @@ class Base(DeclarativeBase):
     """Declarative base shared by migrations and ORM mappings."""
 
 
+class DialogueWriteAuditRow(Base):
+    """Committed dialogue confirmation and its exact reviewed change."""
+
+    __tablename__ = "dialogue_write_audit"
+    __table_args__ = (
+        CheckConstraint(
+            "intent IN ('create_observation', 'update_observation', 'delete_observation', "
+            "'create_outing', 'update_outing', 'delete_outing')",
+            name="ck_dialogue_write_audit_intent",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    executed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    intent: Mapped[str] = mapped_column(Text, nullable=False)
+    target_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    summary: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+
+
 class SpeciesRow(Base):
     """Provider-backed species catalog used as the stable matching key."""
 

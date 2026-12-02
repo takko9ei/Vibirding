@@ -230,31 +230,36 @@ class ObservationEditService:
         observation_id: UUID,
         request: ObservationUpdateRequest,
     ) -> ObservationDetail:
+        with self._session_factory.begin() as session:
+            row, changes = self.plan_update(session, observation_id, request, lock=True)
+            self.apply_update(session, row, changes)
+            return _detail_for_row(session, row)
+
+    @classmethod
+    def plan_update(
+        cls, session: Session, observation_id: UUID, request: ObservationUpdateRequest, *, lock: bool = False,
+    ) -> tuple[ObservationRow, dict]:
+        repository = ObservationRepository(session)
+        row = repository.get_for_update(observation_id) if lock else repository.get_by_id(observation_id)
+        if row is None:
+            raise ObservationNotFoundError(f"observation not found: {observation_id}")
+        if row.version != request.version:
+            raise ObservationVersionConflictError("记录已更新，请刷新")
+
         changes = request.model_dump(exclude_unset=True, exclude={"version"})
-        with self._session_factory() as session:
-            with session.begin():
-                repository = ObservationRepository(session)
-                row = repository.get_for_update(observation_id)
-                if row is None:
-                    raise ObservationNotFoundError(
-                        f"observation not found: {observation_id}"
-                    )
-
-                if row.version != request.version:
-                    raise ObservationVersionConflictError("记录已更新，请刷新")
-
-                self._resolve_species_changes(session, row, changes)
-                if "obs_date" in changes and changes["obs_date"] is not None:
-                    changes["obs_date"] = changes["obs_date"].isoformat()
-                if "species_label" in changes:
-                    changes["species"] = changes.pop("species_label")
-
-                changes["version"] = row.version + 1
-                repository.update_fields(row, changes)
-                return _detail_for_row(session, row)
+        cls._resolve_species_changes(session, row, changes, lock=lock)
+        if "obs_date" in changes and changes["obs_date"] is not None:
+            changes["obs_date"] = changes["obs_date"].isoformat()
+        if "species_label" in changes:
+            changes["species"] = changes.pop("species_label")
+        return row, changes
 
     @staticmethod
-    def _resolve_species_changes(session, row: ObservationRow, changes: dict) -> None:
+    def apply_update(session: Session, row: ObservationRow, changes: dict) -> None:
+        ObservationRepository(session).update_fields(row, {**changes, "version": row.version + 1})
+
+    @staticmethod
+    def _resolve_species_changes(session: Session, row: ObservationRow, changes: dict, *, lock: bool) -> None:
         label_sent = "species_label" in changes
         species_id_sent = "species_id" in changes
 
@@ -268,7 +273,7 @@ class ObservationEditService:
             changes.update(identity_status="unmapped", unresolved_species_id=None)
             return
 
-        species_row = SpeciesRepository(session).get_by_id(species_id)
+        species_row = SpeciesRepository(session).get_by_id(species_id, lock=lock)
         if species_row is None:
             raise ObservationSpeciesNotFoundError(
                 f"species not found: {species_id}"
@@ -284,16 +289,13 @@ class ObservationDeleteService:
     def __init__(self, session_factory: SessionFactory) -> None:
         self._session_factory = session_factory
 
-    def delete_observation(self, observation_id: UUID) -> None:
-        with self._session_factory() as session:
-            with session.begin():
-                repository = ObservationRepository(session)
-                row = repository.get_for_update(observation_id)
-                if row is None:
-                    raise ObservationNotFoundError(
-                        f"observation not found: {observation_id}"
-                    )
-                repository.delete(row)
+    def delete_observation(self, observation_id: UUID, *, session: Session | None = None) -> None:
+        with self._session_factory.begin() if session is None else nullcontext(session) as db:
+            repository = ObservationRepository(db)
+            row = repository.get_for_update(observation_id)
+            if row is None:
+                raise ObservationNotFoundError(f"observation not found: {observation_id}")
+            repository.delete(row)
 
 
 def _detail_for_row(session, row: ObservationRow) -> ObservationDetail:

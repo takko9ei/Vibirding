@@ -66,7 +66,7 @@ def test_incomplete_reply_or_tool_call_is_rejected(dialogue_api, reply):
 @pytest.mark.parametrize(
     ("kind", "question", "message"),
     [
-        ("write", "查完之后删掉那条", "D2"),
+        ("write", "查完之后删掉那条", "请说明"),
         ("unsupported", "东京今天天气怎么样？", "只支持"),
         ("clarify", "就那个", "补充"),
     ],
