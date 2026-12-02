@@ -32,9 +32,7 @@ export function ConfirmDialog({
       pending={pending}
       role="alertdialog"
     >
-      <span className="dialog__mark" aria-hidden="true">!</span>
       <div>
-        <p className="eyebrow">PLEASE CONFIRM</p>
         <h2 id="confirm-title">{title}</h2>
         <p id="confirm-description">{description}</p>
       </div>

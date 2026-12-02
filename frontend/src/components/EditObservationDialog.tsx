@@ -161,10 +161,7 @@ export function EditObservationDialog({
   return (
     <Modal className="dialog dialog--edit" labelledBy="edit-title" onClose={onClose} pending={saving}>
       <div className="dialog__heading">
-        <div>
-          <p className="eyebrow">EDIT OBSERVATION</p>
-          <h2 id="edit-title">编辑观察记录</h2>
-        </div>
+        <h2 id="edit-title">编辑观察记录</h2>
         <button aria-label="关闭编辑" disabled={saving} onClick={onClose} type="button">×</button>
       </div>
 

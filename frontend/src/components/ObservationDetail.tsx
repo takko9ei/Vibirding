@@ -48,17 +48,14 @@ export function ObservationDetail({
   const content = (
     <>
       <div className="panel__heading detail-panel__heading">
-        <div>
-          <p className="eyebrow">DETAIL</p>
-          <h2 id="detail-title">记录详情</h2>
-        </div>
+        <h2 id="detail-title">记录详情</h2>
         {mobile && (
           <button aria-label="关闭记录详情" className="detail-panel__close" data-initial-focus onClick={onCloseMobile} type="button">
             ×
           </button>
         )}
         {!mobile && mobileOpen && (
-          <button className="button button--secondary button--compact" onClick={onCloseMobile} type="button">
+          <button className="button button--secondary" onClick={onCloseMobile} type="button">
             返回列表
           </button>
         )}
@@ -66,12 +63,12 @@ export function ObservationDetail({
 
       {loading ? (
         <div className="detail-placeholder" aria-live="polite">
-          <span className="empty-state__mark empty-state__mark--small loading-mark" aria-hidden="true">↗</span>
+          <span className="empty-state__mark loading-mark" aria-hidden="true">↗</span>
           <h3>正在加载详情</h3>
         </div>
       ) : error ? (
         <div className="detail-placeholder detail-placeholder--error" role="alert">
-          <span className="empty-state__mark empty-state__mark--small" aria-hidden="true">!</span>
+          <span className="empty-state__mark" aria-hidden="true">!</span>
           <h3>详情读取失败</h3>
           <p>{error}</p>
           <button className="button button--secondary" onClick={onRetry} type="button">重试详情</button>
@@ -79,11 +76,8 @@ export function ObservationDetail({
       ) : detail ? (
         <div className="observation-detail">
           <div className="observation-detail__title">
-            <div>
-              <span className="source-badge">{sourceLabels[detail.source] ?? detail.source}</span>
-              <h3>{show(detail.species_label, '待确认物种')}</h3>
-            </div>
-            <span className="number-stamp number-stamp--small">{detail.count ?? '—'}</span>
+            <h3>{show(detail.species_label, '待确认物种')}</h3>
+            <span className="source-badge">{sourceLabels[detail.source] ?? detail.source}</span>
           </div>
 
           {detail.photos.length > 0 ? (
@@ -147,7 +141,7 @@ export function ObservationDetail({
         </div>
       ) : (
         <div className="detail-placeholder">
-          <span className="empty-state__mark empty-state__mark--small" aria-hidden="true">↗</span>
+          <span className="empty-state__mark" aria-hidden="true">↗</span>
           <h3>选择一条观察记录</h3>
           <p>照片、地点、数量和原始笔记会在这里展开。</p>
         </div>
@@ -156,11 +150,11 @@ export function ObservationDetail({
   )
 
   return mobile ? (
-    <Modal className="panel panel--mint detail-panel detail-panel--mobile-open" labelledBy="detail-title" onClose={onCloseMobile}>
+    <Modal className="panel detail-panel detail-panel--mobile-open" labelledBy="detail-title" onClose={onCloseMobile}>
       {content}
     </Modal>
   ) : (
-    <aside aria-labelledby="detail-title" className="panel panel--mint detail-panel">
+    <aside aria-labelledby="detail-title" className="panel detail-panel">
       {content}
     </aside>
   )

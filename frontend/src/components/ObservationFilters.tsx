@@ -96,7 +96,7 @@ export function ObservationFilters({
           />
         </label>
         <button
-          className="button button--secondary button--compact"
+          className="button button--secondary"
           disabled={busy || !values.species.trim() || lookupState === 'loading'}
           onClick={() => void lookupSpecies()}
           type="button"
@@ -151,7 +151,7 @@ export function ObservationFilters({
       {values.species_id && (
         <div className="filters__identity">
           <span>规范物种：{values.species_name || values.species_id}</span>
-          <button className="button button--secondary button--compact" disabled={busy} onClick={() => {
+          <button className="button button--secondary" disabled={busy} onClick={() => {
             setValues({ ...values, species_id: '', species_name: '' })
           }} type="button">移除规范物种</button>
         </div>

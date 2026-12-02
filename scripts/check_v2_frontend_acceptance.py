@@ -41,6 +41,8 @@ from vibirding.services.preview import ParsePreviewService  # noqa: E402
 from vibirding.services.taxonomy import TaxonomyService  # noqa: E402
 
 SCHEMA_PREFIX = "frontend_acceptance"
+BROWSER_WIDTHS = (1440, 1024, 736, 390, 360)
+LAYOUT_EDGES = (851, 850, 561, 560)
 GREY = ("灰喜鹊", "Cyanopica cyanus", "azwmag1")
 CORMORANT = ("普通鸬鹚", "Phalacrocorax carbo", "grecor")
 SWALLOW = ("家燕", "Hirundo rustica", "barswa")
@@ -184,14 +186,14 @@ def visual_spec(page, issues, stage, *, long_text="", grid=None):
         const size = (el) => parseFloat(style(el).fontSize);
         const bounds = (el) => el.getBoundingClientRect();
         const label = (el) => el.className || el.getAttribute('type') || el.tagName;
-        const main = 'body, h1, h2, h3, main p:not(.eyebrow), .dialog p:not(.eyebrow), .observation-row__main > strong';
-        const tags = '.eyebrow, .field-label, label > span, .top-nav__link, .help-button, .steps__item, ' +
+        const main = 'body, h1, h2, h3, main p, .dialog p, .observation-row__main > strong';
+        const tags = '.field-label, label > span, .top-nav__link, .help-button, .steps__item, ' +
             '.count-badge, .source-badge, .photo-drop small, .status-label, .photo-tile__actions button, ' +
             '.detail-facts dt, .detail-session > span, .detail-flags span, .confirm-bar span, ' +
             '.draft-photos span, .draft-meta, .write-result li span, .detail-photo-grid figcaption, ' +
             '.species-options button span, .species-picker small';
         const inputs = 'input:not(.visually-hidden), textarea, select';
-        const targets = inputs + ', button, a[href]';
+        const targets = inputs + ', button, a[href], .outing-memo summary';
         for (const [selector, minimum, name] of [[main, 16, '正文'], [tags, 14, '标签'], [inputs, 16, '输入']]) {
             each(selector, el => check(size(el) >= minimum, `${name} ${label(el)} ${size(el)}px < ${minimum}px`));
         }
@@ -212,15 +214,30 @@ def visual_spec(page, issues, stage, *, long_text="", grid=None):
             each('.detail-panel--mobile-open', el => check(Math.abs(bounds(el).width - innerWidth) <= 1,
                 '移动详情层未铺满视口'));
         }
-        each('.topbar, .panel:not(.detail-panel--mobile-open), .filters, .button:not(:focus-visible), ' +
-            '.draft-card, .confirm-bar, .dialog', el => {
+        const transparent = 'rgba(0, 0, 0, 0)';
+        each('.button, .help-button, .top-nav__link, .steps__item, .observation-row, .species-options button, .photo-drop', el => {
+            check(style(el).backgroundColor === transparent, `操作或选中项出现填色 ${label(el)}`);
+        });
+        each('.top-nav__link--active, .steps__item--active', el => {
             const css = style(el);
-            const border = parseFloat(css.borderTopWidth);
-            const radius = parseFloat(css.borderTopLeftRadius);
-            check(border >= 2 && border <= 3, `边框 ${label(el)} ${border}px`);
-            check(radius >= 10 && radius <= 16, `圆角 ${label(el)} ${radius}px`);
-            const shadow = css.boxShadow.match(/(-?[\\d.]+)px/g)?.map(parseFloat) || [];
-            check(shadow[0] > 0 && shadow[1] > 0 && shadow[2] === 0, `硬阴影 ${label(el)} ${css.boxShadow}`);
+            check(css.borderBottomColor === css.color && parseFloat(css.borderBottomWidth) === 1 &&
+                Number(css.fontWeight) >= 700, `当前项缺少细线或字重 ${label(el)}`);
+        });
+        each('.observation-row--selected', el => {
+            const css = getComputedStyle(el, '::before');
+            check(parseFloat(css.borderInlineStartWidth) === 2 && css.borderInlineStartColor === style(el).color &&
+                el.getAttribute('aria-current') === 'true', '选中记录缺少细线或当前状态');
+        });
+        each('.site-header, .panel, .filters, .draft-card, .confirm-bar, .dialog', el => {
+            const css = style(el);
+            const borders = [css.borderTopWidth, css.borderRightWidth, css.borderBottomWidth, css.borderLeftWidth];
+            check(borders.every(width => parseFloat(width) <= 2), `容器出现粗边框 ${label(el)}`);
+            check(css.boxShadow === 'none', `容器出现阴影 ${label(el)}`);
+        });
+        each('.outing-list:not(.outing-batches) > li, .outing-create, .outing-section', el => {
+            const css = style(el);
+            check(css.borderTopWidth === '1px' && css.borderTopColor === 'rgb(212, 215, 202)' &&
+                css.borderLeftWidth === '0px' && css.borderRightWidth === '0px', '经历分隔线未使用 Fieldnotes 细线');
         });
         if (grid) {
             const columns = (selector) => style(document.querySelector(selector)).gridTemplateColumns.split(' ').map(parseFloat);
@@ -232,8 +249,16 @@ def visual_spec(page, issues, stage, *, long_text="", grid=None):
             } else {
                 check(widths.length === 1, `单列 ${grid} ${widths}`);
             }
-            if (grid === '.records-grid' && innerWidth <= 850) {
-                check(columns('.filters').length === (innerWidth <= 560 ? 1 : 2), '窄屏筛选列数');
+            if (grid === '.records-grid') {
+                const filters = bounds(document.querySelector('.filters'));
+                const records = bounds(document.querySelector('.records-panel'));
+                const heading = bounds(document.querySelector('#observations-title'));
+                check(Math.abs(filters.left - records.left) <= 1 && Math.abs(heading.left - records.left) <= 1,
+                    '观察记录页标题、筛选和列表的左边界未对齐');
+                check(filters.bottom < records.top, '筛选未位于结果上方');
+                if (innerWidth <= 850) {
+                    check(columns('.filters').length === (innerWidth <= 560 ? 1 : 2), '窄屏筛选列数');
+                }
             }
             const nav = bounds(document.querySelector('.top-nav'));
             const brand = bounds(document.querySelector('.brand'));
@@ -274,26 +299,30 @@ def visual_spec(page, issues, stage, *, long_text="", grid=None):
 
 def design_tokens(page, issues):
     failures = page.evaluate("""() => {
+        const palette = {
+            '--color-paper': '#f8f7ef', '--color-ink': '#202821', '--color-line': '#d4d7ca',
+        };
+        const root = getComputedStyle(document.documentElement);
+        const mismatchedColors = Object.entries(palette)
+            .filter(([token, color]) => root.getPropertyValue(token).trim().toLowerCase() !== color)
+            .map(([token, color]) => `${token} 应为 ${color}`);
         const tokenStyles = {
             body: {'background-color': '--color-paper', color: '--color-ink'},
             ':root': {'font-family': '--font-body'},
             h1: {'font-family': '--font-display'},
-            '.app-shell': {width: '--page-max'},
-            '.topbar': {border: '--border-strong', 'border-radius': '--radius-large',
-                'box-shadow': '--shadow-hard', background: '--color-surface', padding: '--space-2'},
-            '.button': {border: '--border-light', 'border-radius': '--radius-medium',
-                'box-shadow': '--shadow-small', background: '--color-yellow'},
-            'button:focus-visible': {'box-shadow': '--focus-ring'},
-            '.button--primary': {background: '--color-yellow'},
-            '.button--danger': {background: '--color-coral'},
-            '.top-nav__link--active': {background: '--color-yellow'},
-            '.steps__item--active': {background: '--color-yellow'},
-            '.observation-row--selected': {background: '--color-mint'},
-            '.source-badge': {background: '--color-mint'},
-            '.count-badge--purple': {background: '--color-purple'},
-            '.write-result': {background: '--color-mint-pale'},
-            '.write-result--failed': {background: '--color-coral-pale'},
-            '.write-result--partial': {background: '--color-yellow-pale'},
+            '.page-shell': {width: '--page-max', 'padding-block': '--space-6'},
+            '.topbar': {width: '--page-gutter'},
+            '.site-header': {'border-bottom': '--rule'},
+            '.button': {'min-height': '--target-min', 'text-decoration-color': '--color-control'},
+            '.button--primary': {'border-color': '--color-control'},
+            ':focus-visible': {outline: '--color-focus'},
+            '.top-nav__link--active': {'border-bottom-color': '--color-ink'},
+            '.steps__item--active': {'border-bottom-color': '--color-ink'},
+            '.observation-row--selected::before': {'border-inline-start': '--color-ink'},
+            '.source-badge': {color: '--color-muted'},
+            '.write-result': {'border-top': '--result-color'},
+            '.write-result--failed': {'--result-color': '--color-danger-text'},
+            '.write-result--partial': {'--result-color': '--color-warning'},
         };
         const flatten = (rules) => [...rules].flatMap(rule => [
             ...(rule.selectorText && rule.style ? [rule] : []),
@@ -307,18 +336,19 @@ def design_tokens(page, issues):
                 .map(([property, token]) => `${selector} ${property} 未使用 ${token}`));
         const rawColors = rules.filter(rule => rule.selectorText && rule.selectorText !== ':root' &&
             /#[\\da-f]{3,8}\\b|(?:rgb|hsl)a?\\(/i.test(rule.style.cssText));
-        return [...missing, ...rawColors.map(rule => `${rule.selectorText} 使用未集中管理的颜色值`)];
+        return [...mismatchedColors, ...missing, ...rawColors.map(rule => `${rule.selectorText} 使用未集中管理的颜色值`)];
     }""")
     issues.extend(f"设计 token: {message}" for message in failures)
 
 
 def responsive_edges(page, issues, grid):
     viewport = page.viewport_size
-    if viewport["width"] != 1024:
+    if viewport["width"] != BROWSER_WIDTHS[0]:
         return
     try:
-        for width in (851, 850, 561, 560):
+        for width in LAYOUT_EDGES:
             page.set_viewport_size({"width": width, "height": viewport["height"]})
+            layout(page, f"{grid} 断点 {width}px")
             visual_spec(page, issues, f"{grid} 断点 {width}px", grid=grid)
     finally:
         page.set_viewport_size(viewport)
@@ -665,7 +695,7 @@ def run_width(browser, width, global_schemas):
             )
             app = create_app(session_factory=factory, media_dir=media_dir, parse_service=parse_service)
             with serve(app, root / "vite.log") as base:
-                mobile = width == 360
+                mobile = width <= 560
                 context = browser.new_context(viewport={"width": width, "height": 900}, has_touch=mobile)
                 requests = []
                 errors = []
@@ -697,7 +727,7 @@ def run_width(browser, width, global_schemas):
     for issue in dict.fromkeys(issues):
         print(f"[FAIL] {width}px {issue}")
     if not issues:
-        print(f"[PASS] {width}px 视觉规格：字号、目标尺寸、布局、长文本和设计 token")
+        print(f"[PASS] {width}px 视觉规格：字号、目标尺寸、对齐和布局、长文本、细线选中及设计 token")
     return len(issues)
 
 
@@ -709,7 +739,7 @@ def main():
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=args.chromium)
         try:
-            failures = sum(run_width(browser, width, schemas) for width in (1024, 736, 360))
+            failures = sum(run_width(browser, width, schemas) for width in BROWSER_WIDTHS)
         finally:
             browser.close()
     if failures:

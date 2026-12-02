@@ -68,7 +68,7 @@ function CreateOuting({ onCreated }: { onCreated: (id: string) => void }) {
 function OutingContents({ outing }: { outing: OutingDetail }) {
   return (
     <div className="outing-content">
-      <section className="panel">
+      <section className="panel outing-section">
         <h3>本次物种（{outing.species.length}）</h3>
         {outing.species.length ? (
           <ul className="outing-list" aria-label="本次物种">
@@ -78,13 +78,13 @@ function OutingContents({ outing }: { outing: OutingDetail }) {
               </li>
             ))}
           </ul>
-        ) : <p>暂无已确认的规范物种。</p>}
+        ) : <p className="outing-empty">暂无已确认的规范物种。</p>}
       </section>
 
-      <section className="panel">
+      <section className="panel outing-section">
         <h3>本次观察（{outing.observations.length}）</h3>
         {outing.observations.length ? (
-          <ul className="outing-list" aria-label="本次观察">
+          <ul className="outing-list outing-timeline" aria-label="本次观察">
             {outing.observations.map((observation) => (
               <li key={observation.observation_id}>
                 <Link to={`/observations?observation_id=${observation.observation_id}`}>
@@ -94,21 +94,21 @@ function OutingContents({ outing }: { outing: OutingDetail }) {
               </li>
             ))}
           </ul>
-        ) : <p>暂无观察记录。</p>}
+        ) : <p className="outing-empty">暂无观察记录。</p>}
       </section>
 
-      <section className="panel">
+      <section className="panel outing-section outing-section--memos">
         <h3>备忘与批次（{outing.memos.length} 篇）</h3>
         {outing.memos.length ? outing.memos.map((memo) => (
           <details className="memo-draft-source outing-memo" key={memo.memo_id}>
             <summary>查看原文 · {memo.sessions.length} 个确认批次</summary>
             <p className="outing-memo__text">{memo.raw_text}</p>
-            <ul className="outing-list">
+            <ul className="outing-list outing-batches">
               {memo.sessions.map((batch) => (
                 <li key={batch.session_id}>
                   <strong>{batchStatus[batch.status] ?? batch.status} · {batch.photos.length} 张批次照片</strong>
                   {batch.photos.length > 0 && (
-                    <div className="detail-photo-grid">
+                    <div className="detail-photo-grid outing-batch-photos">
                       {batch.photos.map((photo) => (
                         <figure key={photo.media_id}>
                           <a href={photo.url} target="_blank" rel="noreferrer">
@@ -123,7 +123,7 @@ function OutingContents({ outing }: { outing: OutingDetail }) {
               ))}
             </ul>
           </details>
-        )) : <p>整理备忘后，可在确认时选取这趟经历。</p>}
+        )) : <p className="outing-empty">整理备忘后，可在确认时选取这趟经历。</p>}
       </section>
     </div>
   )
@@ -147,8 +147,8 @@ function OutingView({ id, onCreated }: { id: string | null; onCreated: (id: stri
     return () => controller.abort()
   }, [id, attempt])
 
-  return (
-    <>
+  const view = (
+    <div className="outing-view">
       {id !== null && <Link className="button button--secondary" to="/outings">返回经历列表</Link>}
       {error ? (
         <div className="error-box" role="alert">
@@ -159,7 +159,7 @@ function OutingView({ id, onCreated }: { id: string | null; onCreated: (id: stri
           }}>重试读取</button>
         </div>
       ) : !result ? <p role="status">正在读取经历…</p> : 'items' in result ? (
-        <section className="panel">
+        <section className="panel outing-section">
           <h2>经历列表</h2>
           {result.items.length ? (
             <ul className="outing-list" aria-label="经历列表">
@@ -170,20 +170,26 @@ function OutingView({ id, onCreated }: { id: string | null; onCreated: (id: stri
                 </li>
               ))}
             </ul>
-          ) : <p>还没有经历。</p>}
+          ) : <p className="outing-empty">还没有经历。</p>}
         </section>
       ) : (
         <>
-          <header>
+          <header className="outing-detail__heading">
             <h2>{result.title}</h2>
             <p>{outingContext(result)}</p>
           </header>
           <OutingContents outing={result} />
         </>
       )}
-      {id === null && <CreateOuting onCreated={onCreated} />}
-    </>
+    </div>
   )
+
+  return id === null ? (
+    <div className="outing-index">
+      {view}
+      <CreateOuting onCreated={onCreated} />
+    </div>
+  ) : view
 }
 
 export function OutingsPage() {
@@ -191,9 +197,9 @@ export function OutingsPage() {
   const id = params.get('outing_id')
 
   return (
-    <div className="outings-page">
-      <h1>经历</h1>
+    <section className="workspace outings-page" aria-labelledby="outings-title">
+      <h1 id="outings-title">经历</h1>
       <OutingView key={id ?? 'list'} id={id} onCreated={(outingId) => setParams({ outing_id: outingId })} />
-    </div>
+    </section>
   )
 }
