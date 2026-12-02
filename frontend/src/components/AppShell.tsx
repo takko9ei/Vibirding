@@ -36,6 +36,9 @@ export function AppShell() {
             <NavLink className={navClassName} to="/outings">
               经历
             </NavLink>
+            <NavLink className={navClassName} to="/dialogue-query">
+              对话查询
+            </NavLink>
           </nav>
 
           <button className="help-button" type="button" aria-haspopup="dialog" onClick={() => setHelpOpen(true)}>
@@ -56,7 +59,7 @@ export function AppShell() {
           </div>
           <p>v2.0 · 个人观鸟记录本和媒体库。</p>
           <p>观测记录在确认后保存到 PostgreSQL。上传的照片保存在本地媒体库。</p>
-          <p>整理时，笔记文本会发送给 DeepSeek 拆分，照片会发送给懂鸟鉴种。</p>
+          <p>整理时，笔记文本会发送给 DeepSeek 拆分，照片会发送给懂鸟鉴种。对话查询会把问题发送给 DeepSeek 解释查询条件。</p>
         </Modal>
       )}
     </div>

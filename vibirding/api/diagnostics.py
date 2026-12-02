@@ -28,6 +28,7 @@ class Stage(str, Enum):
     WEB = "web"
     API = "api"
     PARSE = "parse"
+    DIALOGUE_QUERY = "dialogue_query"
     CONFIRM = "confirm"
     HEALTH = "healthz"
     READY = "readyz"
@@ -98,9 +99,17 @@ _MODEL_MESSAGES = {
 RECOGNITION_FAILED_MESSAGE = "照片识别失败，请检查照片或稍后重试整理，也可手动指定物种。"
 
 
-def model_failure(stage: Stage, started: float) -> RequestProblem:
+_DIALOGUE_MODEL_MESSAGES = {
+    Stage.MODEL_INIT: "查询模型暂时不可用，请检查模型服务配置后重试。",
+    Stage.MODEL_REQUEST: "查询模型请求失败或超时，请稍后重试。",
+    Stage.MODEL_STRUCTURE: "查询模型返回的意图无效，请重试或换一种问法。",
+}
+
+
+def model_failure(stage: Stage, started: float, *, dialogue: bool = False) -> RequestProblem:
     log_event(stage, Outcome.MODEL_FAILED, started)
-    return RequestProblem(502, _MODEL_MESSAGES[stage], Outcome.MODEL_FAILED)
+    messages = _DIALOGUE_MODEL_MESSAGES if dialogue else _MODEL_MESSAGES
+    return RequestProblem(502, messages[stage], Outcome.MODEL_FAILED)
 
 
 def log_event(stage: Stage, outcome: Outcome, started: float, status_code: int | None = None) -> None:
@@ -140,6 +149,7 @@ def _only_diagnostics(record: logging.LogRecord) -> bool:
 
 _REQUEST_STAGES = {
     ("POST", "/api/parse"): Stage.PARSE,
+    ("POST", "/api/dialogue-query"): Stage.DIALOGUE_QUERY,
     ("POST", "/api/observations"): Stage.CONFIRM,
     ("POST", "/api/memo-reviews/confirmations"): Stage.CONFIRM,
     ("GET", "/healthz"): Stage.HEALTH,

@@ -119,6 +119,15 @@ class ObservationRepository:
             ).all()
         )
 
+    def list_places(self) -> list[str]:
+        statement = select(ObservationRow.place).where(ObservationRow.place.is_not(None)).distinct()
+        return list(self._session.scalars(statement))
+
+    def count_matches(self, filters: ObservationFilters, *, distinct_species: bool) -> int:
+        count = func.count(ObservationRow.species_id.distinct()) if distinct_species else func.count()
+        statement = select(count).select_from(ObservationRow).where(*_observation_predicates(filters))
+        return self._session.execute(statement).scalar_one()
+
     def get_by_id(self, observation_id: uuid.UUID) -> ObservationRow | None:
         """Read one observation by its public UUID."""
         return self._session.get(ObservationRow, observation_id)
@@ -563,6 +572,21 @@ def _observation_predicates(filters: ObservationFilters):
         ))
     if filters.species_id is not None:
         predicates.append(ObservationRow.species_id == filters.species_id)
+    if filters.place_values is not None:
+        predicates.append(ObservationRow.place.in_(filters.place_values))
+    if filters.species_ids is not None:
+        predicates.append(ObservationRow.species_id.in_(filters.species_ids))
+    if filters.outing_id is not None:
+        session_ids = _outing_sessions(filters.outing_id).with_only_columns(SessionRow.id)
+        predicates.append(ObservationRow.session_id.in_(session_ids))
+    if filters.confirmed_species_only:
+        # A non-null foreign key guarantees that the catalog entry still exists.
+        predicates.extend((ObservationRow.identity_status == "confirmed", ObservationRow.species_id.is_not(None)))
+    if filters.require_valid_date:
+        predicates.extend((
+            ObservationRow.obs_date.op("~")(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"),
+            func.pg_input_is_valid(ObservationRow.obs_date, "date"),
+        ))
     if filters.require_obs_date:
         predicates.append(ObservationRow.obs_date.is_not(None))
     # Bound comparisons already exclude NULL and keep legacy dates as text.

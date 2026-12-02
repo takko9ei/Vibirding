@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import type { ObservationSummary } from '../api/types.ts'
 import { showObservationDate } from './observationDate.ts'
 
@@ -6,7 +7,7 @@ interface ObservationListProps {
   selectedId: string | null
   loading: boolean
   filtered: boolean
-  onSelect: (observationId: string) => void
+  onSelect?: (observationId: string) => void
 }
 
 function show(value: string | number | null, fallback = '未记录'): string {
@@ -48,32 +49,42 @@ export function ObservationList({
     <ul className="observation-list" aria-busy={loading}>
       {items.map((item) => {
         const selected = selectedId === item.observation_id
+        const rowClass = selected ? 'observation-row observation-row--selected' : 'observation-row'
+        const content = (
+          <>
+            {item.thumbnail_url ? (
+              <img alt="" src={item.thumbnail_url} />
+            ) : (
+              <span className="observation-row__placeholder" aria-hidden="true">◇</span>
+            )}
+            <span className="observation-row__main">
+              <strong>{show(item.species_label, '待确认物种')}</strong>
+              <span>{showObservationDate(item.obs_date)} · {show(item.time_of_day, '未记时段')}</span>
+              <span>{show(item.place, '未记地点')}</span>
+            </span>
+            <span className="observation-row__facts">
+              <strong>{item.count === null ? '数量 —' : `${item.count} 只`}</strong>
+              <span>{item.photo_count} 张照片</span>
+              <span>{item.species_id ? '规范物种' : item.species_label ? '自由标签' : '待确认'}</span>
+              {selected && <span className="observation-row__selected-label">已选择</span>}
+            </span>
+          </>
+        )
         return (
           <li key={item.observation_id}>
-            <button
-              aria-current={selected ? 'true' : undefined}
-              className={selected ? 'observation-row observation-row--selected' : 'observation-row'}
-              disabled={loading}
-              onClick={() => onSelect(item.observation_id)}
-              type="button"
-            >
-              {item.thumbnail_url ? (
-                <img alt="" src={item.thumbnail_url} />
-              ) : (
-                <span className="observation-row__placeholder" aria-hidden="true">◇</span>
-              )}
-              <span className="observation-row__main">
-                <strong>{show(item.species_label, '待确认物种')}</strong>
-                <span>{showObservationDate(item.obs_date)} · {show(item.time_of_day, '未记时段')}</span>
-                <span>{show(item.place, '未记地点')}</span>
-              </span>
-              <span className="observation-row__facts">
-                <strong>{item.count === null ? '数量 —' : `${item.count} 只`}</strong>
-                <span>{item.photo_count} 张照片</span>
-                <span>{item.species_id ? '规范物种' : item.species_label ? '自由标签' : '待确认'}</span>
-                {selected && <span className="observation-row__selected-label">已选择</span>}
-              </span>
-            </button>
+            {onSelect ? (
+              <button
+                aria-current={selected ? 'true' : undefined}
+                className={rowClass}
+                disabled={loading}
+                onClick={() => onSelect(item.observation_id)}
+                type="button"
+              >{content}</button>
+            ) : (
+              <Link className={rowClass} to={`/observations?${new URLSearchParams({ observation_id: item.observation_id })}`}>
+                {content}
+              </Link>
+            )}
           </li>
         )
       })}

@@ -38,9 +38,22 @@ class ObservationFilters:
     date_to: str | None = None
     require_obs_date: bool = False
     species_id: UUID | None = None
+    place_values: tuple[str, ...] | None = None
+    species_ids: tuple[UUID, ...] | None = None
+    outing_id: UUID | None = None
+    require_valid_date: bool = False
+    confirmed_species_only: bool = False
 
     def digest(self) -> str:
-        payload = json.dumps(asdict(self), sort_keys=True, separators=(",", ":"), default=str)
+        filters = asdict(self)
+        # Preserve cursors issued before the dialogue-specific conditions existed.
+        for name in ("place_values", "species_ids", "outing_id"):
+            if filters[name] is None:
+                del filters[name]
+        for name in ("require_valid_date", "confirmed_species_only"):
+            if not filters[name]:
+                del filters[name]
+        payload = json.dumps(filters, sort_keys=True, separators=(",", ":"), default=str)
         return hashlib.sha256(payload.encode()).hexdigest()
 
     @classmethod
