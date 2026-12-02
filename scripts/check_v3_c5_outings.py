@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Offline T-14/T-08 through real HTTP, PostgreSQL and three Chromium widths."""
+"""Offline T-14/T-08 through real HTTP, PostgreSQL and responsive Chromium views."""
 
 from __future__ import annotations
 
@@ -15,7 +15,9 @@ from uuid import UUID, uuid4
 import httpx
 from playwright.sync_api import expect, sync_playwright
 
-from scripts.check_v2_frontend_acceptance import GREY, SWALLOW, FixedBirdIdentifier, jpeg, layout, serve
+from scripts.check_v2_frontend_acceptance import (
+    BROWSER_WIDTHS, GREY, LAYOUT_EDGES, SWALLOW, FixedBirdIdentifier, jpeg, layout, serve, visual_spec,
+)
 from scripts.check_v3_c3_quick_memo import model_response
 from scripts.check_v3_c4_memo_review import Checks
 from scripts.db_test_support import temporary_schema
@@ -226,12 +228,38 @@ def seed(client, factory, t14, t08):
     return main, swallow, expected, str(legacy)
 
 
+def outing_layout(page, stage, grid, controls, *, fields=False):
+    viewport = page.viewport_size
+    widths = (viewport["width"],)
+    if viewport["width"] == BROWSER_WIDTHS[0]:
+        widths += LAYOUT_EDGES
+    grids = [(grid, 850)]
+    if fields:
+        grids.append((".outing-create__fields", 560))
+    try:
+        for width in widths:
+            page.set_viewport_size({**viewport, "width": width})
+            label = f"{stage} {width}px"
+            layout(page, label, *controls)
+            issues = []
+            visual_spec(page, issues, label)
+            assert not issues, issues
+            for selector, breakpoint in grids:
+                columns = page.locator(selector).evaluate(
+                    "(el) => getComputedStyle(el).gridTemplateColumns.split(' ').length"
+                )
+                assert columns == (2 if width > breakpoint else 1), (label, selector, columns)
+    finally:
+        page.set_viewport_size(viewport)
+
+
 def browser_flow(browser, base, client, fixture, width, t14, t08):
     main, swallow, expected, legacy = fixture
-    context = browser.new_context(viewport={"width": width, "height": 900}, has_touch=width == 360)
+    mobile = width <= 560
+    context = browser.new_context(viewport={"width": width, "height": 900}, has_touch=mobile)
 
     def activate(locator):
-        if width == 360:
+        if mobile:
             locator.tap()
         else:
             locator.click()
@@ -243,7 +271,7 @@ def browser_flow(browser, base, client, fixture, width, t14, t08):
         nav = page.get_by_role("navigation").get_by_role("link", name="经历", exact=True)
         activate(nav)
         main_link = page.get_by_role("link", name="登戸晨间", exact=True)
-        layout(page, "经历列表", main_link)
+        outing_layout(page, "经历列表与创建表单", ".outing-index", (main_link,), fields=True)
         activate(main_link)
         page.reload()
         expect(page.get_by_role("heading", name="登戸晨间")).to_be_visible()
@@ -255,7 +283,7 @@ def browser_flow(browser, base, client, fixture, width, t14, t08):
         expect(page.locator(".outing-memo__text").nth(1)).to_contain_text(ALIAS_BODY)
         photos = page.get_by_role("link", name="查看原图：", exact=False)
         expect(photos).to_have_count(3)
-        layout(page, "经历详情", photos.first)
+        outing_layout(page, "经历详情", ".outing-content", (photos.first,))
         with page.expect_popup() as popup:
             photos.first.click()
         popup.value.wait_for_load_state()
@@ -303,7 +331,7 @@ def browser_flow(browser, base, client, fixture, width, t14, t08):
         page.get_by_role("button", name="整理备忘并核对来源").click()
         picker = page.get_by_label("归入经历")
         expect(picker.locator(f'option[value="{outing_id}"]')).to_have_count(1)
-        layout(page, "确认时选择经历", picker)
+        outing_layout(page, "确认时选择经历", ".confirm-bar--outing", (picker,))
         picker.select_option(outing_id)
         activate(page.get_by_role("button", name="确认写入 1 条", exact=True))
         expect(page.get_by_role("heading", name="全部写入完成")).to_be_visible()
@@ -336,7 +364,7 @@ def main():
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(headless=True)
                 try:
-                    for width in (1024, 736, 360):
+                    for width in BROWSER_WIDTHS:
                         browser_flow(browser, base, client, fixture, width, t14_browser, t08_browser)
                 finally:
                     browser.close()

@@ -41,6 +41,8 @@ from vibirding.services.preview import ParsePreviewService  # noqa: E402
 from vibirding.services.taxonomy import TaxonomyService  # noqa: E402
 
 SCHEMA_PREFIX = "frontend_acceptance"
+BROWSER_WIDTHS = (1440, 1024, 736, 390, 360)
+LAYOUT_EDGES = (851, 850, 561, 560)
 GREY = ("灰喜鹊", "Cyanopica cyanus", "azwmag1")
 CORMORANT = ("普通鸬鹚", "Phalacrocorax carbo", "grecor")
 SWALLOW = ("家燕", "Hirundo rustica", "barswa")
@@ -191,7 +193,7 @@ def visual_spec(page, issues, stage, *, long_text="", grid=None):
             '.draft-photos span, .draft-meta, .write-result li span, .detail-photo-grid figcaption, ' +
             '.species-options button span, .species-picker small';
         const inputs = 'input:not(.visually-hidden), textarea, select';
-        const targets = inputs + ', button, a[href]';
+        const targets = inputs + ', button, a[href], .outing-memo summary';
         for (const [selector, minimum, name] of [[main, 16, '正文'], [tags, 14, '标签'], [inputs, 16, '输入']]) {
             each(selector, el => check(size(el) >= minimum, `${name} ${label(el)} ${size(el)}px < ${minimum}px`));
         }
@@ -231,6 +233,11 @@ def visual_spec(page, issues, stage, *, long_text="", grid=None):
             const borders = [css.borderTopWidth, css.borderRightWidth, css.borderBottomWidth, css.borderLeftWidth];
             check(borders.every(width => parseFloat(width) <= 2), `容器出现粗边框 ${label(el)}`);
             check(css.boxShadow === 'none', `容器出现阴影 ${label(el)}`);
+        });
+        each('.outing-list:not(.outing-batches) > li, .outing-create, .outing-section', el => {
+            const css = style(el);
+            check(css.borderTopWidth === '1px' && css.borderTopColor === 'rgb(212, 215, 202)' &&
+                css.borderLeftWidth === '0px' && css.borderRightWidth === '0px', '经历分隔线未使用 Fieldnotes 细线');
         });
         if (grid) {
             const columns = (selector) => style(document.querySelector(selector)).gridTemplateColumns.split(' ').map(parseFloat);
@@ -336,11 +343,12 @@ def design_tokens(page, issues):
 
 def responsive_edges(page, issues, grid):
     viewport = page.viewport_size
-    if viewport["width"] != 1024:
+    if viewport["width"] != BROWSER_WIDTHS[0]:
         return
     try:
-        for width in (851, 850, 561, 560):
+        for width in LAYOUT_EDGES:
             page.set_viewport_size({"width": width, "height": viewport["height"]})
+            layout(page, f"{grid} 断点 {width}px")
             visual_spec(page, issues, f"{grid} 断点 {width}px", grid=grid)
     finally:
         page.set_viewport_size(viewport)
@@ -687,7 +695,7 @@ def run_width(browser, width, global_schemas):
             )
             app = create_app(session_factory=factory, media_dir=media_dir, parse_service=parse_service)
             with serve(app, root / "vite.log") as base:
-                mobile = width == 360
+                mobile = width <= 560
                 context = browser.new_context(viewport={"width": width, "height": 900}, has_touch=mobile)
                 requests = []
                 errors = []
@@ -731,7 +739,7 @@ def main():
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=args.chromium)
         try:
-            failures = sum(run_width(browser, width, schemas) for width in (1024, 736, 360))
+            failures = sum(run_width(browser, width, schemas) for width in BROWSER_WIDTHS)
         finally:
             browser.close()
     if failures:

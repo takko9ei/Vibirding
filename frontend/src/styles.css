@@ -1590,80 +1590,195 @@ dialog::backdrop {
   gap: var(--space-1);
 }
 
-.outings-page,
-.outing-content,
-.outing-create,
-.outing-list,
-.outing-create__fields {
-  display: grid;
-  gap: var(--space-3);
-  min-width: 0;
-}
-
 .outings-page {
-  justify-items: start;
   overflow-wrap: anywhere;
 }
 
-.outings-page > .panel,
-.outing-content {
-  width: 100%;
+.outing-index,
+.outing-view,
+.outing-content,
+.outing-create {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: clamp(var(--space-4), 3.5vw, var(--space-6));
+}
+
+.outing-view > .button {
+  justify-self: start;
+}
+
+.outing-detail__heading h2 {
+  font-size: clamp(1.875rem, 3.5vw, 2.75rem);
+}
+
+.outing-detail__heading p {
+  margin: var(--space-1) 0 0;
+  color: var(--color-muted);
+}
+
+.outing-section,
+.outing-create {
+  padding-block-start: var(--space-4);
+  border-top: var(--rule);
+}
+
+.outing-create {
+  gap: var(--space-3);
 }
 
 .outing-list {
+  margin: var(--space-2) 0 0;
   padding: 0;
   list-style: none;
+  border-bottom: var(--rule);
 }
 
 .outing-list > li {
   display: grid;
-  padding: var(--space-2);
-  border: var(--border-light);
-  border-radius: var(--radius-medium);
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: 0 var(--space-3);
+  padding-block: var(--space-1);
+  border-top: var(--rule);
 }
 
-.outing-list a,
-.outing-picker a {
+.outing-list > li > a {
   display: inline-flex;
   align-items: center;
-  width: fit-content;
+  justify-self: start;
+  max-width: 100%;
   min-width: var(--target-min);
   min-height: var(--target-min);
-  text-decoration: underline;
+  font-weight: 650;
+}
+
+.outing-list > li > span {
+  color: var(--color-muted);
+  font-size: var(--text-label);
+  font-variant-numeric: tabular-nums;
+}
+
+.outing-empty {
+  margin: var(--space-2) 0 0;
+  color: var(--color-muted);
 }
 
 .outing-create__fields {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.outing-create__fields > :first-child {
+  grid-column: 1 / -1;
 }
 
 .outing-create input,
 .outing-picker select {
-  min-width: 0;
   min-height: var(--target-min);
-  padding-inline: var(--space-2);
+  padding: var(--space-1) var(--space-2);
 }
 
-.confirm-bar--outing {
+.outing-memo {
+  margin: 0;
+  border-bottom: var(--rule);
+}
+
+.outing-memo__text {
+  margin: var(--space-1) 0 var(--space-3);
+  white-space: pre-wrap;
+}
+
+.outing-batches {
+  margin: 0 0 var(--space-3);
+  padding-inline-start: var(--space-3);
+  border: 0;
+  border-inline-start: var(--rule);
+}
+
+.outing-batches > li {
+  gap: var(--space-1);
+  color: var(--color-muted);
+  font-size: var(--text-label);
+}
+
+.outing-batches > li:first-child {
+  border-top: 0;
+}
+
+.outing-batch-photos {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 10rem));
+}
+
+.outing-batch-photos a {
+  display: block;
+  min-width: var(--target-min);
+  min-height: var(--target-min);
+}
+
+.confirm-bar.confirm-bar--outing,
+.outing-picker {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .outing-picker {
   grid-column: 1 / -1;
-  min-width: 0;
+  gap: var(--space-1);
+  padding-bottom: var(--space-2);
+  border-bottom: var(--rule);
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 850px) {
-  .confirm-bar--outing {
-    grid-template-columns: minmax(0, 1fr);
+.outing-picker .field-label,
+.outing-picker .error-box {
+  margin-bottom: 0;
+}
+
+.outing-picker__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-3);
+}
+
+@media (min-width: 851px) {
+  .outing-index {
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.7fr);
+  }
+
+  .outing-content {
+    grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.3fr);
+  }
+
+  .outing-section--memos {
+    grid-column: 1 / -1;
+  }
+
+  .outing-index .outing-list > li,
+  .outing-timeline > li {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .outing-index .outing-list > li > span,
+  .outing-timeline > li > span {
+    text-align: end;
+  }
+
+  .confirm-bar.confirm-bar--outing {
+    grid-template-columns: minmax(0, 1fr) auto;
   }
 }
 
-.outing-create .button {
-  justify-self: start;
+@media (min-width: 561px) {
+  .outing-create .button {
+    justify-self: start;
+    width: auto;
+  }
 }
 
-.outing-memo__text {
-  white-space: pre-wrap;
+@media (max-width: 560px) {
+  .outing-create__fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

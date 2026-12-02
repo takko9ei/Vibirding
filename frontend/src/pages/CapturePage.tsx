@@ -746,8 +746,8 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
                         </div>
                       ) : !outingOptions.items ? <span role="status">正在读取经历…</span> : (
                         outingOptions.items.length === 0 && (
-                          <div className="confirm-bar__actions">
-                            <a href="/outings" target="_blank" rel="noreferrer">创建经历</a>
+                          <div className="outing-picker__actions">
+                            <a className="button button--secondary" href="/outings" target="_blank" rel="noreferrer">创建经历</a>
                             <button className="button button--secondary" type="button" onClick={reloadOutings}>刷新经历</button>
                           </div>
                         )
