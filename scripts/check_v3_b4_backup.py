@@ -33,7 +33,8 @@ from sqlalchemy import select as select_rows
 from backup import DUMP, MANIFEST, TABLES, crypt_file
 from check_v2_frontend_acceptance import jpeg, serve
 from vibirding.api.app import create_app
-from vibirding.db.models import ObservationRow, PhotoRow, SessionRow, SpeciesRow
+from vibirding.db.models import ObservationRow, OutingRow, PhotoRow, SessionRow, SpeciesRow
+from vibirding.db.repository import OutingRepository
 from vibirding.db.repository import PhotoRepository
 from vibirding.db.session import build_engine, build_session_factory
 from vibirding.schemas import BirdIdCandidate, BirdIdResult
@@ -131,13 +132,13 @@ def run_cli(*args, **kwargs):
         return finish()
 
 
-def database_state(params):
+def database_state(params, tables=TABLES):
     with psycopg.connect(**params) as connection:
         return {
             table: connection.execute(
                 sql.SQL("SELECT * FROM public.{} ORDER BY 1").format(sql.Identifier(table))
             ).fetchall()
-            for table in TABLES
+            for table in tables
         }
 
 
@@ -146,15 +147,17 @@ def media_state(root):
 
 
 def seed(factory, original, legacy_only):
-    species, session_id, linked_id, standalone_id = (uuid4() for _ in range(4))
+    species, session_id, linked_id, standalone_id, outing_id = (uuid4() for _ in range(5))
     moment = datetime(2023, 5, 1, tzinfo=timezone.utc)
     with factory.begin() as session:
         session.add(SpeciesRow(
             id=species, taxonomy_source="fixture", taxonomy_key="grey", canonical_chinese_name="灰喜鹊",
             scientific_name="Cyanopica cyanus", aliases=["合成别名"],
         ))
-        session.add(SessionRow(id=session_id, created_at=moment, raw_text=RAW_TEXT, status="completed"))
+        batch = SessionRow(id=session_id, created_at=moment, raw_text=RAW_TEXT, status="completed")
+        session.add_all([batch, OutingRow(id=outing_id, created_at=moment, title="合成经历")])
         session.flush()
+        OutingRepository(session).add_memo(outing_id, batch)
         session.add_all([
             ObservationRow(id=linked_id, timestamp=moment, species="灰喜鹊", species_id=species,
                            identity_status="confirmed", session_id=session_id, raw_note=RAW_NOTE,
@@ -375,8 +378,9 @@ def exercise(root, source, target, guard, rollback, browser):
         with tarfile.open(tar_path, "r:") as archive:
             manifest = json.load(archive.extractfile(MANIFEST))
             members = set(archive.getnames())
-        check("清单版本为 1 / 0005，导出含 4 张原件，包括锁内等待的上传，排除孤儿文件", (
-            manifest["format_version"] == 1 and manifest["schema_version"] == "0005"
+        check("清单版本为 1 / 0006，导出含 4 张原件和经历关联，排除孤儿文件", (
+            manifest["format_version"] == 1 and manifest["schema_version"] == "0006"
+            and manifest["table_counts"]["outings"] == manifest["table_counts"]["outing_memos"] == 1
             and len(manifest["photos"]) == 4 and concurrent.content_hash in manifest["photos"]
             and members == {DUMP, MANIFEST, *(f"media/{digest}.jpg" for digest in manifest["photos"])}
         ))
@@ -507,8 +511,8 @@ def main():
             "vibirding.api.app.DeepSeekClient", side_effect=AssertionError("Unexpected provider"),
         ):
             exercise(root, source, target, guard, rollback, browser)
-    assert len(CHECKS) == 32
-    print(f"T-20: {len(CHECKS)}/32 passed")
+    assert len(CHECKS) == 34
+    print(f"T-20: {len(CHECKS)}/34 passed")
 
 
 if __name__ == "__main__":

@@ -5,9 +5,12 @@ from __future__ import annotations
 from collections import defaultdict
 from uuid import UUID
 
+from sqlalchemy import text
+
 from ..db.models import ObservationRow, PhotoRow, SessionRow
 from ..db.repository import (
     ObservationRepository,
+    OutingRepository,
     PhotoRepository,
     SessionRepository,
     SpeciesRepository,
@@ -22,7 +25,17 @@ from ..schemas import (
     ObservationUpdateRequest,
 )
 from .media import media_url
-from .observation_query import ObservationCursor, ObservationListQuery
+from .observation_query import ObservationCursor, ObservationListQuery, observation_date_issue
+from .outings import (
+    OutingDetail,
+    OutingListResponse,
+    OutingMemo,
+    OutingNotFoundError,
+    OutingObservation,
+    OutingSession,
+    OutingSpecies,
+    OutingSummary,
+)
 
 
 class ObservationNotFoundError(LookupError):
@@ -68,6 +81,57 @@ class ObservationReadService:
                 for row in rows
             ]
         return ObservationListResponse(items=items, next_cursor=next_cursor, has_more=has_more)
+
+    def list_outings(self) -> OutingListResponse:
+        with self._session_factory() as session:
+            return OutingListResponse(items=[
+                OutingSummary.from_row(row) for row in OutingRepository(session).list_outings()
+            ])
+
+    def get_outing(self, outing_id: UUID) -> OutingDetail:
+        with self._session_factory() as session:
+            # Membership, current observations and photos must describe the same point in time.
+            session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+            outing = OutingRepository(session).get_by_id(outing_id)
+            if outing is None:
+                raise OutingNotFoundError
+
+            batches = SessionRepository(session).list_for_outing(outing_id)
+            photos = PhotoRepository(session)
+            batch_photos = defaultdict(list)
+            for photo in photos.list_for_sessions([batch.id for batch in batches]):
+                batch_photos[photo.session_id].append(self._to_photo(photo))
+            memo_batches = defaultdict(list)
+            for batch in batches:
+                memo_batches[batch.outing_memo_id].append(OutingSession(
+                    session_id=batch.id, created_at=batch.created_at, status=batch.status,
+                    photos=batch_photos[batch.id],
+                ))
+            memos = [
+                OutingMemo(memo_id=batch.id, raw_text=batch.raw_text, sessions=memo_batches[batch.id])
+                for batch in batches if batch.id == batch.outing_memo_id
+            ]
+
+            rows = ObservationRepository(session).list_with_catalog(outing_id=outing_id)
+            observation_photos = self._group_photos(photos.list_for_observations([row.id for row, _, _ in rows]))
+            observations = [
+                OutingObservation(
+                    **self._to_summary(row, observation_photos.get(row.id, [])).model_dump(),
+                    session_id=row.session_id, date_issue=observation_date_issue(row.obs_date),
+                )
+                for row, _, _ in rows
+            ]
+            species_names = {
+                species.id: species.canonical_chinese_name
+                for _, species, member in rows if member and species is not None
+            }
+            species = [
+                OutingSpecies(species_id=species_id, canonical_chinese_name=name)
+                for species_id, name in sorted(species_names.items(), key=lambda item: (item[1], item[0]))
+            ]
+            return OutingDetail(
+                **OutingSummary.from_row(outing).model_dump(), memos=memos, observations=observations, species=species,
+            )
 
     def get_observation(self, observation_id: UUID) -> ObservationDetail:
         with self._session_factory() as session:

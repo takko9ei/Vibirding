@@ -1785,3 +1785,81 @@ dialog::backdrop {
   display: grid;
   gap: 0.5rem;
 }
+
+.outings-page,
+.outing-content,
+.outing-create,
+.outing-list,
+.outing-create__fields {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.outings-page {
+  justify-items: start;
+  overflow-wrap: anywhere;
+}
+
+.outings-page > .panel,
+.outing-content {
+  width: 100%;
+}
+
+.outing-list {
+  padding: 0;
+  list-style: none;
+}
+
+.outing-list > li {
+  display: grid;
+  padding: var(--space-2);
+  border: var(--border-light);
+  border-radius: var(--radius-medium);
+}
+
+.outing-list a,
+.outing-picker a {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  min-width: var(--target-min);
+  min-height: var(--target-min);
+  text-decoration: underline;
+}
+
+.outing-create__fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+}
+
+.outing-create input,
+.outing-picker select {
+  min-width: 0;
+  min-height: var(--target-min);
+  padding-inline: var(--space-2);
+}
+
+.confirm-bar--outing {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.outing-picker {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 850px) {
+  .confirm-bar--outing {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.outing-create .button {
+  justify-self: start;
+}
+
+.outing-memo__text {
+  white-space: pre-wrap;
+}

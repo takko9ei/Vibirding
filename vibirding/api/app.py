@@ -75,6 +75,15 @@ from ..services.observations import (
     ObservationSpeciesNotFoundError,
     ObservationVersionConflictError,
 )
+from ..services.outings import (
+    OutingConflictError,
+    OutingCreateRequest,
+    OutingDetail,
+    OutingListResponse,
+    OutingNotFoundError,
+    OutingSummary,
+    OutingWriteService,
+)
 from ..services.parse import (
     PhotoPreprocessError,
     PhotoPreprocessService,
@@ -133,6 +142,7 @@ def create_app(
     writer = BatchWriteService(resolved_session_factory)
     active_batch_service = batch_service or writer
     observation_reader = ObservationReadService(resolved_session_factory)
+    outing_writer = OutingWriteService(resolved_session_factory)
     observation_editor = ObservationEditService(resolved_session_factory)
     observation_deleter = ObservationDeleteService(resolved_session_factory)
     life_list = LifeListService(resolved_session_factory)
@@ -288,6 +298,8 @@ def create_app(
             return writer.confirm_memo(request)
         except MemoReviewNotFoundError:
             raise RequestProblem(404, "找不到要续办的备忘确认批次。") from None
+        except OutingNotFoundError:
+            raise RequestProblem(404, "找不到所选经历，请重新选择。") from None
         except BatchMediaNotFoundError:
             raise RequestProblem(404, "找不到本次备忘的照片。") from None
         except BatchTokenConflictError:
@@ -307,6 +319,27 @@ def create_app(
             return writer.get_memo_confirmation(client_token)
         except MemoReviewNotFoundError:
             raise RequestProblem(404, "找不到已提交的备忘确认批次。") from None
+
+    @app.post(
+        "/api/outings", response_model=OutingSummary, status_code=status.HTTP_201_CREATED,
+        responses={409: {"model": ErrorResponse}},
+    )
+    def create_outing(request: OutingCreateRequest) -> OutingSummary:
+        try:
+            return outing_writer.create_outing(request)
+        except OutingConflictError:
+            raise RequestProblem(409, "该经历已使用不同内容创建，请刷新后重试。") from None
+
+    @app.get("/api/outings", response_model=OutingListResponse)
+    def list_outings() -> OutingListResponse:
+        return observation_reader.list_outings()
+
+    @app.get("/api/outings/{outing_id}", response_model=OutingDetail, responses={404: {"model": ErrorResponse}})
+    def get_outing(outing_id: UUID) -> OutingDetail:
+        try:
+            return observation_reader.get_outing(outing_id)
+        except OutingNotFoundError:
+            raise RequestProblem(404, "找不到该经历。") from None
 
     @app.get(
         "/api/observations",

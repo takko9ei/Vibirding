@@ -88,7 +88,7 @@ export type MemoReviewConfirmRequest = {
   confirmed: true
   client_token: UUID
   observations: DraftObservation[]
-} & ({ preview: MemoReviewPreview } | { previous_token: UUID })
+} & ({ preview: MemoReviewPreview; outing_id?: UUID | null } | { previous_token: UUID })
 
 export interface MemoReviewConfirmation {
   client_token: UUID
@@ -145,6 +145,34 @@ export interface ObservationPhoto {
   original_filename: string
   mime_type: string
   size_bytes: number
+}
+
+export interface OutingCreateRequest {
+  outing_id: UUID
+  title: string
+  place?: string | null
+  obs_date?: ISODate | null
+}
+
+export interface OutingSummary extends OutingCreateRequest {
+  created_at: ISODateTime
+  place: string | null
+  obs_date: ISODate | null
+}
+
+export interface OutingDetail extends OutingSummary {
+  memos: {
+    memo_id: UUID
+    raw_text: string
+    sessions: {
+      session_id: UUID
+      created_at: ISODateTime
+      status: string
+      photos: ObservationPhoto[]
+    }[]
+  }[]
+  observations: (ObservationSummary & { session_id: UUID; date_issue: 'missing' | 'invalid' | null })[]
+  species: { species_id: UUID; canonical_chinese_name: string }[]
 }
 
 export interface ObservationSessionInfo {

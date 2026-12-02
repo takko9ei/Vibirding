@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from ..db.models import PhotoRow, SessionRow
 from ..db.repository import (
     ObservationRepository,
+    OutingRepository,
     PhotoRepository,
     SessionRepository,
 )
@@ -32,6 +33,7 @@ from .memo_review import (
     MemoReviewSource,
     MemoReviewState,
 )
+from .outings import OutingNotFoundError
 
 
 class BatchConfirmationError(ValueError):
@@ -114,9 +116,11 @@ class BatchWriteService:
     def confirm_memo(self, request: MemoReviewConfirmRequest) -> BatchWriteResult:
         if request.confirmed is not True:
             raise BatchConfirmationError("memo must be explicitly confirmed")
-        confirmation_hash = self._hash({
-            "memo_review": request.model_dump(mode="json", exclude={"client_token"}),
-        })
+        # The original C4 payload must still match tokens committed before C5.
+        excluded = {"client_token"}
+        if request.outing_id is None:
+            excluded.add("outing_id")
+        confirmation_hash = self._hash({"memo_review": request.model_dump(mode="json", exclude=excluded)})
 
         with self._session_factory.begin() as session:
             repository = SessionRepository(session)
@@ -171,6 +175,14 @@ class BatchWriteService:
                 stored = photos[photo.photo_id]
                 if photo.url != media_url(stored.content_hash) or photo.original_filename != stored.original_filename:
                     raise BatchConfirmationError("memo photo source is invalid")
+
+            if previous_row is not None:
+                row.outing_memo_id = previous_row.outing_memo_id
+            elif request.outing_id is not None:
+                outings = OutingRepository(session)
+                if outings.get_by_id(request.outing_id, lock=True) is None:
+                    raise OutingNotFoundError
+                outings.add_memo(request.outing_id, row)
 
             result = self._write_drafts(session, batch, row.id, photos, claim_photos=True)
             state = MemoReviewState(

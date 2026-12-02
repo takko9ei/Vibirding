@@ -18,7 +18,7 @@
 `622401d` 是第 4 步复验基线，`5ac62b3` 为已标记的 `v2.0`。v2 遗留项 W1–W7 已随
 `2225360` 提交，发布证据见 [发布候选报告](handover/DEVELOPMENT_STATUS.md)。D3 回填与复核
 已随 PR #9 合并，**v3 C3 快速备忘解析**已随 PR #10 合并，B2 已随 PR #12 合并。
-当前切片为 **v3 C4 memo 整理与确认入库**，范围以本文 §6.23 和第 10 节为准。
+C4 已随 PR #13 合并。当前切片为 **v3 C5 经历聚合与回看**，范围以本文 §6.24 和第 10 节为准。
 
 v1 真实 `data/` 为空，不导入 v1 文件。D3 的回填与复核使用 PostgreSQL 中已有的身份状态。
 
@@ -115,9 +115,11 @@ Vibirding/
 │   ├── v2-requirements.md                # 需求与已拍板决定
 │   ├── interfaces/v3-b2-access.md        # B2：部署接口及 T-21 验收设计
 │   ├── interfaces/v3-c4-memo-review.md  # C4：整理与确认接口及 T-03/T-04 验收设计
+│   ├── interfaces/v3-c5-outings.md      # C5：经历接口及 T-08/T-14 验收设计
 │   └── STATUS.md
 ├── migrations/                           # 第 1 步：数据库迁移
-│   └── versions/0005_add_observation_identity_status.py  # D3
+│   ├── versions/0005_add_observation_identity_status.py  # D3
+│   └── versions/0006_add_outings.py                     # C5
 ├── media/                                # 第 3.1 步：gitignore，SHA-256.jpg 文件名
 ├── vibirding/
 │   ├── schemas.py                        # v1 兼容模型 + 第 2.1/2.2 步批量模型
@@ -136,6 +138,7 @@ Vibirding/
 │   │   ├── parse.py                      # 第 2.1/2.2 步：文本拆分和照片预处理
 │   │   ├── quick_memo.py                 # C3：单次出行上下文与快速备忘拆分
 │   │   ├── memo_review.py                # C4：原文来源、候选和确认快照模型
+│   │   ├── outings.py                    # C5：经历契约与创建
 │   │   ├── taxonomy.py                   # 第 2.3/3.7 步：名录导入、解析和 Web 查询
 │   │   ├── matching.py                   # 第 2.3 步：只读图文匹配计划
 │   │   ├── assembly.py                   # 第 2.5 步：组装预览并生成未匹配照片草稿
@@ -154,6 +157,7 @@ Vibirding/
 │   │   ├── api/                          # HTTP client 与公开 API 类型
 │   │   ├── components/                   # 跨页面共享壳层组件
 │   │   ├── pages/                        # 记一笔 / 观察记录 / 生涯清单（LifeListPage.tsx）
+│   │   │   └── OutingsPage.tsx           # C5：经历创建、列表和详情
 │   │   ├── App.tsx                       # 路由表
 │   │   ├── main.tsx                      # React 入口
 │   │   └── styles.css                    # 设计 token、全局样式与响应式壳层
@@ -175,7 +179,8 @@ Vibirding/
     ├── backfill_observation_identity.py  # D3 追加：本地预演与显式应用
     ├── check_v3_d3_identity_review.py     # D3 追加：隔离库回填、复核及浏览器验收
     ├── check_v3_c3_quick_memo.py         # C3：S-01 金标准与隔离库确认验收
-    └── check_v3_c4_memo_review.py        # C4：离线整理、响应截断、续办与浏览器验收
+    ├── check_v3_c4_memo_review.py        # C4：离线整理、响应截断、续办与浏览器验收
+    └── check_v3_c5_outings.py            # C5：隔离库与浏览器验收 T-08/T-14
 ```
 
 ---
@@ -374,7 +379,7 @@ SpeciesSearchResponse
 ### 4.3 PostgreSQL 表设计
 
 第 1 步创建 `observations` 及数据库基础设施。2.3 的 `0002` 引入 `species`，2.4 的
-`0003` 引入 `sessions`、`photos` 和批次关联。D3 的迁移 head 为 `0005`。
+`0003` 引入 `sessions`、`photos` 和批次关联。C5 的迁移 head 为 `0006`。
 
 | 表 | 阶段 | 关键字段与约束 |
 | --- | --- | --- |
@@ -382,6 +387,8 @@ SpeciesSearchResponse
 | `species` | 第 2.3 步 | `id UUID PK`（内部匹配键）、`canonical_chinese_name TEXT NOT NULL`、`scientific_name TEXT NULL`、`taxonomy_source TEXT NOT NULL`、`taxonomy_key TEXT NOT NULL`、`aliases JSONB NOT NULL DEFAULT '[]'`；`(taxonomy_source, taxonomy_key)` 唯一。 |
 | `sessions` | 第 2.4 步 | `id UUID PK`、`created_at TIMESTAMPTZ`、`raw_text TEXT`、`status TEXT`、`user_id UUID NULL`；一次已确认提交一条，用于回溯整篇笔记的结果。 |
 | `photos` | 第 2.4 步 | `id UUID PK`、`content_hash TEXT UNIQUE`、`storage_path`、`original_filename`、`mime_type`、`size_bytes`、第一候选名称/科学名/provider ID/置信度、`species_id NULL`、`session_id NULL`、`observation_id NULL`。一个 observation 可关联多张照片；一张照片只能被一个已确认批次和其中一条 observation 认领。 |
+| `outings` | C5 | `id UUID PK`、`created_at TIMESTAMPTZ NOT NULL`、`title TEXT NOT NULL`、`place TEXT NULL`、`obs_date DATE NULL`。标题和上下文由用户填写，允许同日同地多趟。 |
+| `outing_memos` | C5 | `id UUID PK REFERENCES sessions(id) ON DELETE RESTRICT` 使用首次确认 session 的 ID，`outing_id UUID NOT NULL REFERENCES outings(id) ON DELETE RESTRICT`，索引 `ix_outing_memos_outing_id`。本表保存已确认备忘的身份和归属，正文从首次 session 读回。 |
 
 第 2.3 步给 `observations` 增加
 `species_id UUID NULL REFERENCES species(id) ON DELETE SET NULL`。匹配一律使用 `species_id`；
@@ -399,6 +406,12 @@ NULL。`photos` 行代表已经由上传阶段保存到文件系统的媒体元�
 `0005` 给 `observations` 增加非空文本 `identity_status`，默认 `unmapped`，CHECK 约束取值见
 §6.20。另加可空 UUID `unresolved_species_id`，保存确认时当前名录找不到的提交 ID，供复核。
 `species_id` 继续是名录外键。降回 `0004` 移除两个新字段及 CHECK，保留旧字段及关联。
+
+`0006` 创建 `outings`、`outing_memos`，给 `sessions` 增加可空的 `outing_memo_id UUID`
+及 `fk_sessions_outing_memo_id`（`REFERENCES outing_memos(id) ON DELETE RESTRICT`）、索引
+`ix_sessions_outing_memo_id`。升级保留全部既有行，新字段留空，无数据回填。回滚到 `0005`
+先移除批次的索引、外键及列，再移除两张新表，保留旧表、已确认原文、令牌快照、观测和媒体。
+回滚会丢失已创建的经历及其分组关系，保留分组需在回滚前用 C5 工具导出 `0006` 备份。
 
 第 1 步数据库技术栈固定为 **SQLAlchemy 2.x + Alembic + psycopg 3**。应用和测试均从
 `DATABASE_URL` 建立同步连接；本地 Docker 使用独立的 `vibirding` 数据库。Alembic 是 schema
@@ -431,6 +444,7 @@ NULL。`photos` 行代表已经由上传阶段保存到文件系统的媒体元�
 | `services/parse.py` | 第 2.1/2.2 步：文本拆分、照片预处理与草稿构造；解析阶段不写 observations。 |
 | `services/quick_memo.py` | C3：引用原文拆分观测、解析出行上下文和数量、调用本地名录；产生待确认工作稿。 |
 | `services/memo_review.py` | C4：定义候选来源、确认输入和批次快照，并校验来源引用。 |
+| `services/outings.py` | C5：经历请求/响应模型和显式创建，回看由 `ObservationReadService` 提供。 |
 | `tools/bird_id.py` | 保留 v1 `run()` 文本工具契约，并提供结构化 `identify()` 给批处理服务复用。 |
 | `services/matching.py` | 第 2.3 步：按 `species_id` 关联图文，只输出可解释的 dry-run 方案。 |
 | `services/batch.py` | 第 2.4 步 / C4：在一个事务内创建确认批次，以 savepoint 逐条写入。C4 同时提交来源、工作稿、结果和续办关系。 |
@@ -841,12 +855,12 @@ GET /api/species?q=<query>&limit=20
 ### 6.16 B1 生产服务与探针契约
 
 - `vibirding.api.deployment:create_service_app` 是 Uvicorn 生产服务工厂。它要求已构建的
-  `frontend/dist`，在 `/`、`/observations`、`/life-list` 提供 `index.html`，在 `/assets/` 提供构建资源。
+  `frontend/dist`，在 `/`、`/observations`、`/life-list`、`/outings` 提供 `index.html`，在 `/assets/` 提供构建资源。
   `/api/`、`/media/` 和文档仍由原路由处理。缺失资源和其他未注册路径返回原生 HTTP 404。
   Vite 开发模式继续使用 `api.app:create_app` 与现有代理；该业务工厂支持可选 lifespan 注入。
 - 生产服务在接收 HTTP 请求前，对 `DATABASE_URL` 指向的库运行 `alembic upgrade head`。
   迁移与 PostgreSQL 事务级 advisory lock 共用同一连接和事务，串行化该入口的并发启动。
-  空库建表，旧版库前向升级，到达 head 的库可重复启动。head 取自镜像内的迁移脚本（当前 `0005`）。
+  空库建表，旧版库前向升级，到达 head 的库可重复启动。head 取自镜像内的迁移脚本（当前 `0006`）。
 - `GET /healthz` 返回 `200 {"status":"alive"}`，无需访问 PostgreSQL。
   `GET /readyz` 读取 PostgreSQL 中的 Alembic 版本，返回 `status`、`db_revisions`、
   `expected_revision`、`build_type`、`build_sha`。当前版本恰为 head 时，返回 `200` 与
@@ -958,7 +972,8 @@ GET /api/species?q=<query>&limit=20
 - 格式 1 为 GnuPG 对未压缩 tar 做 OpenPGP AES-256 对称加密的单文件。tar 包含 PostgreSQL custom
   dump `database.dump`、`manifest.json` 和各 `media/<hash>.jpg`。manifest 字段为
   `format_version`（1）、`schema_version`（Alembic revision）、`table_counts`（`alembic_version`、
-  `observations`、`photos`、`sessions`、`species` 的行数）、`dump_sha256`、`photos`（SHA-256
+  `observations`、`photos`、`sessions`、`species` 的行数，`0006` 起同时包含 `outings`、
+  `outing_memos`）、`dump_sha256`、`photos`（SHA-256
   到字节数的映射）。口令从终端隐藏输入，经管道传给 GnuPG，关闭口令缓存。只在权限受限的临时
   工作目录处理明文，命令结束后清理。
 - 恢复首先验密、校验 tar 成员及清单、dump 和每张照片的哈希与大小，以单事务还原到一次性
@@ -1107,6 +1122,38 @@ GET /api/species?q=<query>&limit=20
   无 DDL 或数据回填，B4 表集合不变。字段、请求及验收夹具见
   [C4 接口设计](interfaces/v3-c4-memo-review.md)。
 
+### 6.24 C5 经历聚合与回看契约
+
+- 按 Q-02，一个 `outings` 聚合多篇已确认的 memo。每篇 memo 在首次 C4 确认时显式选择经历，
+  同一事务先抢占 session 令牌，再新增引用该 session 的 `outing_memos`，回填 session 的备忘 ID。
+  后续使用新令牌续办失败项时，
+  新 session 继承该 memo ID。每个 session 保有原 C4 的原文、状态、结果、令牌和照片归属。
+  确认前的文本和附件仍在本机。普通 v2/C3 确认、未选经历的 C4 确认及旧批次可继续独立使用。
+- `POST /api/memo-reviews/confirmations` 仅首次请求可选 `outing_id`。省略或 null 沿用 C4
+  的载荷哈希；非空 ID 参与哈希，不存在返回 404。同令牌同载荷重放旧结果，改经历返回 409。
+  续办只接受上一批令牌并继承归属，传非空 `outing_id` 返回 422。部分或全部逐项失败都记录
+  已确认 memo 和批次，批次级错误整体回滚。照片沿现有批次外键直接查询，未认领附件独立保留。
+- `POST /api/outings` 用显式提交的 `{outing_id, title, place?, obs_date?}` 建立经历，返回
+  201 `OutingSummary`。标题去首尾空白后长度 1–120，地点去首尾空白后最多 200 字符，空白
+  地点视为空，日期为严格 ISO 公历日期或空。相同 ID 和规范化字段可重试，保持首次创建时间，
+  同 ID 改字段返回 409。经历和归属无改派、删除 API，数据库外键限制删除仍被引用的父项。
+- `GET /api/outings` 返回 `{items: OutingSummary[]}`，按 `created_at DESC, id DESC` 排序。
+  `GET /api/outings/{outing_id}` 返回 `OutingDetail`，格式见接口设计。合法 UUID 不存在返回
+  404，结构错误返回 422。两条只读路由由 `ObservationReadService` 提供，历经相同的私有入口。
+  详情在同一数据库快照中沿 `outings → outing_memos → sessions → observations/photos` 取数，
+  观测通过 C1 repository 与现有观测摘要转换按插入序号倒序返回全部成员。照片沿用安全读模型，
+  每个批次按内容哈希排序，包含该批次中失去观测关联的照片。没有显式路径的观测和媒体不加入。
+- 物种清单沿用 §6.20 已确认且能解析的名录 ID，按当前规范中文名、UUID 排序，同 ID 的不同
+  标签只计一次。无规范身份或待复核记录仍出现在全部成员。缺失或非法观测日期按 §6.20 标为
+  未知。物种链接进入 `/observations?species_id=<UUID>`，由 §6.18 查全部命中并沿用其游标和
+  单条详情。回看全程零模型调用，旧孤立观测按同一观察记录入口独立可查。
+- `/outings` 在导航提供经历入口，可创建、查看列表与 `?outing_id=<UUID>` 详情，生产同源
+  工厂支持刷新深链。详情可打开各 memo 原文、批次照片及观测详情。首次 memo 确认时可显式选取
+  经历，提交快照随 C4 本机恢复机制保留。三档布局沿用 §8.5。
+- `0006` 的 B4 备份继续使用格式 1，并校验新增表的行数。恢复 `0005` 包使用 C4 基线
+  `e3f6dd4` 的恢复工具，然后对恢复库执行 `alembic upgrade head`。
+  请求形状与夹具见 [C5 接口设计](interfaces/v3-c5-outings.md)。
+
 ## 7. 批量处理与权限流程（第 2 步）
 
 1. 文本拆分：将一篇笔记拆成多条草稿，地点、日期等共享上下文下发给每条。
@@ -1160,6 +1207,7 @@ PostgreSQL 与本地媒体存储、确认写入边界及解析使用的 DeepSeek
 菜单。路由只对应上述两个页面，详情、编辑、删除确认和写入结果都是页面内状态。
 
 v3 D3 在同一顶部框架增加「生涯清单」，钻取沿用该页面及 §6.20 的 URL 契约。
+v3 C5 增加「经历」，列表、详情深链与确认入口见 §6.24。
 
 ### 8.3 `记一笔`页面
 
@@ -1388,6 +1436,11 @@ S4 的离线自检在零环境变量下运行，针对上传和轮询用例同�
   Uvicorn/Vite 和离线 provider 夹具验证 T-03/T-04。浏览器覆盖 1024、736、360px，最后一档
   使用模拟触控。响应截断、跨浏览器读取、同令牌重放、续办竞争和事务回滚均使用真实 HTTP 路径。
 
+### C5 经历聚合与回看
+
+- `PYTHONPATH=. python scripts/check_v3_c5_outings.py` 使用隔离 PostgreSQL、离线夹具和既有
+  loopback Uvicorn/Vite 浏览器验收方式验证 T-08/T-14。迁移自检覆盖 `0005 → 0006 → 0005 → head`。
+
 ---
 
 ## 10. 唯一权威实施计划
@@ -1396,7 +1449,7 @@ S4 的离线自检在零环境变量下运行，针对上传和轮询用例同�
 本文把需求落实为当前契约；如果二者发生冲突，先按需求修正本文，禁止靠对话临时改号。
 `STATUS.md` 只记录本表的执行结果，README 只提供使用说明，二者都不能另立开发顺序。
 
-第 4 步已标记 `v2.0`，v2 遗留项收尾已经提交。当前只执行 **v3 C4 memo 整理与确认入库**。
+第 4 步已标记 `v2.0`，v2 遗留项收尾已经提交。当前只执行 **v3 C5 经历聚合与回看**。
 
 | 切片 | 状态 / 后续次序 | 只做什么 | 完成与停止条件 |
 | --- | --- | --- | --- |
@@ -1432,6 +1485,7 @@ S4 的离线自检在零环境变量下运行，针对上传和轮询用例同�
 | v3 B2 访问控制 | **本机等价验收通过，待 Muse 审查** | §6.22 私有网关、整站同源、原件无旁路。覆盖 R-21 的访问控制。 | 本机 T-21 等价验收 40/40，v1/v2 eval 13/13、6/6。Compose 配置校验通过，实际容器部署、tailnet 授权和真机验收待测试环境验证。 |
 | v3 C3 快速备忘解析 | **本地验收通过，待 Muse 审查** | §6.21，按 S-01 工单实现快速备忘与 v2 确认接线。 | S-01 9/9，整段降级保真，真实 provider 调用 0。隔离库确认、重放、版本锁与 D3 待复核通过。v1/v2 eval 13/13、6/6，C1/C2/D3、API 总验收 47/47、前端 31/31、三档浏览器 15/15 通过。 |
 | v3 C4 memo 整理与确认入库 | **本地等价验收通过，待 Muse 审查** | §6.23，复用 C3 和 v2 预览，确认状态、来源与观测同事务提交，失败项可续办。覆盖 R-03、R-04。 | T-03 API 9/9、T-04 API 12/12，C4 三档浏览器 12/12、既有浏览器 15/15。v1/v2 eval 13/13、6/6，API 总验收 47/47，迁移 36/36，Vitest 31/31，类型检查、lint 和构建通过。真实 provider 调用 0。 |
+| v3 C5 经历聚合与回看 | **本机等价验收通过，待 Muse 审查** | §6.24，显式经历、备忘、确认批次关联及共用读服务回看。覆盖 R-08、R-14。 | T-14 API 10/10、浏览器 6/6，T-08 API 4/4、浏览器 3/3。v1/v2 eval 13/13、6/6，API 47/47，迁移 42/42，旧删除 28/28，Vitest 31/31，类型检查、lint、构建及既有三档浏览器 15/15。真实 provider 调用 0。验收明细见 [C5 接口设计](interfaces/v3-c5-outings.md#本机验收结果)。 |
 
 C2 本机验收通过 `dpkg -x` 解包 PostgreSQL 16.15，以一次性数据目录和仅监听 loopback 的端口
 运行。API 与浏览器使用本地 Uvicorn、Vite、Playwright Chromium、桩与合成数据。B3 另用隔离

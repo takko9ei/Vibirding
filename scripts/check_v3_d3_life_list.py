@@ -92,6 +92,7 @@ def seed_legacy(engine, media):
 
 
 def migration_and_backup(source, target, root, b4_source):
+    legacy_tables = ("alembic_version", "observations", "photos", "sessions", "species")
     source_url, source_params = source
     target_url, target_params = target
     source_media, target_media = root / "old-media", root / "restored-media"
@@ -113,11 +114,11 @@ def migration_and_backup(source, target, root, b4_source):
 
         status, output = run_cli("restore", bundle, target_url, target_media, source=b4_source)
         check("迁移/备份", "B4 CLI 原样恢复所有表、序号、UUID 和原件字节",
-              status == 0 and database_state(target_params) == database_state(source_params)
+              status == 0 and database_state(target_params, legacy_tables) == database_state(source_params, legacy_tables)
               and media_state(target_media) == media_state(source_media)
               and [path.read_bytes() for path in target_media.iterdir()] == [picture])
 
-        migrate(target_url, "head")
+        migrate(target_url, "0005")
         with target_engine.connect() as connection:
             statuses = dict(connection.execute(text("SELECT id, identity_status FROM observations")).all())
         check("迁移/备份", "恢复库升级 0005 后旧行按 ID 分类，原字段、关系与媒体字节一致",
@@ -126,7 +127,7 @@ def migration_and_backup(source, target, root, b4_source):
 
         migrate(target_url, "0004", "downgrade")
         check("迁移/备份", "0005 回滚后四张业务表及媒体仍与 0004 源库逐项相同",
-              database_state(target_params) == database_state(source_params)
+              database_state(target_params, legacy_tables) == database_state(source_params, legacy_tables)
               and media_state(target_media) == media_state(source_media))
         migrate(target_url, "head")
     finally:

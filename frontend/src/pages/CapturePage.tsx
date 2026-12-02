@@ -3,7 +3,7 @@ import { ApiError, apiClient, type ApiClient } from '../api/client.ts'
 import { createUuid } from '../api/requestId.ts'
 import type {
   BatchWriteResult, DraftObservation, MemoReviewConfirmRequest, MemoReviewPreview,
-  ObservationCreateRequest, ObservationSummary, ParseRequest, QuickMemoParseResult,
+  ObservationCreateRequest, ObservationSummary, OutingSummary, ParseRequest, QuickMemoParseResult,
 } from '../api/types.ts'
 import { DraftCard } from '../components/DraftCard.tsx'
 import { MemoDraftSource } from '../components/MemoDraftSource.tsx'
@@ -115,6 +115,12 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
   const [pendingConfirmation, setPendingConfirmation] = useState(restoredMemo?.pending ?? null)
   const [pendingReview, setPendingReview] = useState<PendingMemoReview | undefined>(restoredMemo?.review)
   const [reviewPreview, setReviewPreview] = useState(restoredMemo?.review?.preview ?? null)
+  const [outingId, setOutingId] = useState(() => {
+    const pending = restoredMemo?.review?.request
+    return pending && 'outing_id' in pending ? pending.outing_id ?? '' : ''
+  })
+  const [outingOptions, setOutingOptions] = useState<{ items?: OutingSummary[]; error?: string }>({})
+  const [outingAttempt, setOutingAttempt] = useState(0)
   const [reviewPreviousToken, setReviewPreviousToken] = useState(() => {
     const pending = restoredMemo?.review?.request
     return pending && 'previous_token' in pending ? pending.previous_token : null
@@ -182,6 +188,23 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
   const assignedMedia = new Set(drafts.flatMap((draft) => draft.photo_ids))
   const unassignedCount = mediaIds.filter((mediaId) => !assignedMedia.has(mediaId)).length
   const activeStep = phase === 'input' ? 0 : phase === 'parsing' ? 1 : 2
+  const selectingOuting = reviewPreview !== null && !sourceLocked && phase === 'preview' && !retryPending
+
+  useEffect(() => {
+    if (!selectingOuting) return
+    const controller = new AbortController()
+    void client.listOutings(controller.signal).then(({ items }) => {
+      if (!controller.signal.aborted) setOutingOptions({ items })
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setOutingOptions({ error: errorMessage(error) })
+    })
+    return () => controller.abort()
+  }, [client, selectingOuting, outingAttempt])
+
+  function reloadOutings() {
+    setOutingOptions({})
+    setOutingAttempt((attempt) => attempt + 1)
+  }
 
   function markSourceChanged() {
     if (phase === 'preview' || phase === 'confirming') setPreviewIsStale(true)
@@ -347,7 +370,10 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
     if (reviewPreview) {
       const request: MemoReviewConfirmRequest = pendingReview?.request ?? {
         confirmed: true, client_token: createUuid(), observations: drafts,
-        ...(reviewPreviousToken ? { previous_token: reviewPreviousToken } : { preview: reviewPreview }),
+        ...(reviewPreviousToken ? { previous_token: reviewPreviousToken } : {
+          preview: reviewPreview,
+          ...(outingId ? { outing_id: outingId } : {}),
+        }),
       }
       const pending = { preview: reviewPreview, request }
       setMemoStorageFailed(!saveQuickMemoDraft(text, reviewPreview.trip.reference_date, photos, null, pending))
@@ -440,6 +466,7 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
     setRecovery(null)
     setReviewPreview(null)
     setReviewPreviousToken(null)
+    setOutingId('')
     setReviewToken(null)
     setContinuedBy(null)
     setResumeError(null)
@@ -708,7 +735,33 @@ export function CapturePage({ client = apiClient }: CapturePageProps) {
               {drafts.length === 0 ? (
                 <p>本次没有生成可确认的草稿。可补充文字描述后重新整理。</p>
               ) : (
-                <div className="confirm-bar">
+                <div className={selectingOuting ? 'confirm-bar confirm-bar--outing' : 'confirm-bar'}>
+                  {selectingOuting && (
+                    <div className="outing-picker">
+                      <label className="field-label" htmlFor="memo-outing">归入经历</label>
+                      <select id="memo-outing" value={outingId} onChange={(event) => setOutingId(event.target.value)}>
+                        <option value="">单独保存</option>
+                        {outingOptions.items?.map((outing) => (
+                          <option key={outing.outing_id} value={outing.outing_id}>
+                            {[outing.title, outing.obs_date, outing.place].filter(Boolean).join(' · ')}
+                          </option>
+                        ))}
+                      </select>
+                      {outingOptions.error ? (
+                        <div className="error-box" role="alert">
+                          <span>{outingOptions.error}</span>
+                          <button className="button button--secondary" type="button" onClick={reloadOutings}>重新读取经历</button>
+                        </div>
+                      ) : !outingOptions.items ? <span role="status">正在读取经历…</span> : (
+                        outingOptions.items.length === 0 && (
+                          <div className="confirm-bar__actions">
+                            <a href="/outings" target="_blank" rel="noreferrer">创建经历</a>
+                            <button className="button button--secondary" type="button" onClick={reloadOutings}>刷新经历</button>
+                          </div>
+                        )
+                      )}
+                    </div>
+                  )}
                   <div>
                     <strong>即将写入 {drafts.length} 条记录</strong>
                     <span>
