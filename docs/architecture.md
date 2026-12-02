@@ -18,7 +18,8 @@
 `622401d` 是第 4 步复验基线，`5ac62b3` 为已标记的 `v2.0`。v2 遗留项 W1–W7 已随
 `2225360` 提交，发布证据见 [发布候选报告](handover/DEVELOPMENT_STATUS.md)。D3 回填与复核
 已随 PR #9 合并，**v3 C3 快速备忘解析**已随 PR #10 合并，B2 已随 PR #12 合并。
-C4 已随 PR #13 合并。当前切片为 **v3 C5 经历聚合与回看**，范围以本文 §6.24 和第 10 节为准。
+C4 已随 PR #13 合并，C5 已随 PR #14 合并，Fieldnotes 改版已随 PR #15 合并。
+当前切片为 **v3 D1 对话查询**，范围以本文 §6.25 和第 10 节为准。
 
 v1 真实 `data/` 为空，不导入 v1 文件。D3 的回填与复核使用 PostgreSQL 中已有的身份状态。
 
@@ -139,6 +140,8 @@ Vibirding/
 │   │   ├── quick_memo.py                 # C3：单次出行上下文与快速备忘拆分
 │   │   ├── memo_review.py                # C4：原文来源、候选和确认快照模型
 │   │   ├── outings.py                    # C5：经历契约与创建
+│   │   ├── dialogue_query.py             # D1：意图校验、条件解释与只读编排
+│   │   ├── dialogue_groups.json         # D1：固定版本的 eBird 类群成员键
 │   │   ├── taxonomy.py                   # 第 2.3/3.7 步：名录导入、解析和 Web 查询
 │   │   ├── matching.py                   # 第 2.3 步：只读图文匹配计划
 │   │   ├── assembly.py                   # 第 2.5 步：组装预览并生成未匹配照片草稿
@@ -157,7 +160,8 @@ Vibirding/
 │   │   ├── api/                          # HTTP client 与公开 API 类型
 │   │   ├── components/                   # 跨页面共享壳层组件
 │   │   ├── pages/                        # 记一笔 / 观察记录 / 生涯清单（LifeListPage.tsx）
-│   │   │   └── OutingsPage.tsx           # C5：经历创建、列表和详情
+│   │   │   ├── OutingsPage.tsx           # C5：经历创建、列表和详情
+│   │   │   └── DialogueQueryPage.tsx     # D1：提问、选择候选与回看结果
 │   │   ├── App.tsx                       # 路由表
 │   │   ├── main.tsx                      # React 入口
 │   │   └── styles.css                    # 设计 token、全局样式与响应式壳层
@@ -180,7 +184,9 @@ Vibirding/
     ├── check_v3_d3_identity_review.py     # D3 追加：隔离库回填、复核及浏览器验收
     ├── check_v3_c3_quick_memo.py         # C3：S-01 金标准与隔离库确认验收
     ├── check_v3_c4_memo_review.py        # C4：离线整理、响应截断、续办与浏览器验收
-    └── check_v3_c5_outings.py            # C5：隔离库与浏览器验收 T-08/T-14
+    ├── check_v3_c5_outings.py            # C5：隔离库与浏览器验收 T-08/T-14
+    ├── check_v3_d1_dialogue_query.py     # D1：桩模型、隔离库及浏览器验收
+    └── test_v3_d1_dialogue_query.py      # D1：pytest 意图校验与拒绝分支
 ```
 
 ---
@@ -445,6 +451,7 @@ NULL。`photos` 行代表已经由上传阶段保存到文件系统的媒体元�
 | `services/quick_memo.py` | C3：引用原文拆分观测、解析出行上下文和数量、调用本地名录；产生待确认工作稿。 |
 | `services/memo_review.py` | C4：定义候选来源、确认输入和批次快照，并校验来源引用。 |
 | `services/outings.py` | C5：经历请求/响应模型和显式创建，回看由 `ObservationReadService` 提供。 |
+| `services/dialogue_query.py` | D1：校验意图并解析白名单条件，交给 C1 读服务执行。 |
 | `tools/bird_id.py` | 保留 v1 `run()` 文本工具契约，并提供结构化 `identify()` 给批处理服务复用。 |
 | `services/matching.py` | 第 2.3 步：按 `species_id` 关联图文，只输出可解释的 dry-run 方案。 |
 | `services/batch.py` | 第 2.4 步 / C4：在一个事务内创建确认批次，以 savepoint 逐条写入。C4 同时提交来源、工作稿、结果和续办关系。 |
@@ -1154,6 +1161,61 @@ GET /api/species?q=<query>&limit=20
   `e3f6dd4` 的恢复工具，然后对恢复库执行 `alembic upgrade head`。
   请求形状与夹具见 [C5 接口设计](interfaces/v3-c5-outings.md)。
 
+### 6.25 D1 对话查询契约
+
+`POST /api/dialogue-query` 接受 `{question}` 或 `{continuation, cursor?}`。首次请求将问题和
+解释规则送给现有 DeepSeek 适配器，单次 JSON 模式请求，15 秒 SDK 超时、零自动重试，不声明工具，
+不提供数据库、名录内容或写服务。问题去首尾空白后长 1–500 字符。模型、HTTP 请求及续查对象均
+禁止额外字段，模型内容须是一个严格 JSON 对象，拒绝重复键、代码围栏、截断和工具调用。
+问题和名称字段拒绝 NUL 字符。
+
+| 意图 `kind` | 行为 |
+| --- | --- |
+| `list_observations` | 返回 C1 明细页。 |
+| `count_observations` | 返回符合条件的记录总数及明细页。 |
+| `count_species` | 返回不同规范物种 ID 的总数及明细页，仅纳入身份已确认、仍存在于名录的记录。 |
+| `clarify` | 请用户补充问题。 |
+| `unsupported` | 给出只支持观鸟记录查询的提示。 |
+| `write` | 拒绝并提示新增、修改及删除属于 D2。 |
+
+- 读意图可带 `time`、`place`、`species`、`group`、`outing`。其中 `place`、`species` 和具名
+  出行标题是 1–200 字符的原问题文字片段，按名录的统一文字归一口径核对来源，
+  再从本地数据解析。`species` 与 `group` 互斥，拒绝 UUID 作名称。拒绝类意图只能带 `kind`。
+- `time.kind` 白名单为 `absolute`、`today`、`yesterday`、`this_week`、`last_week`、
+  `this_month`、`last_month`、`this_year`、`last_year`、`this_autumn`、`last_autumn`。
+  `absolute` 需要 `date_from`、`date_to` 两个严格公历 ISO 日期，含两端且起点不晚于终点。
+  其他日期模式不收边界字段，由服务端按 `Asia/Tokyo` 当天、周一为周首、秋季 9–11 月解释。
+  有观测日期界限时只纳入有效 ISO 日期，不改变 C1/C2 原有日期文本谓词。
+- 地点只匹配已有记录/经历的准确地点名称、用户在 `tools/locations.py` 维护的规范地名、别名和
+  地区成员。归一后精确匹配，地区纳入明确登记的子地点，含地区字面值。多候选按名称列出，未知
+  请用户改写。别名若指向多个地方，历史记录只有写明具体地点时才归入其查询。
+- `species` 精确匹配名录中的规范名、学名及别名；跨字段重名也列出所有候选。单种和类群均使用
+  已确认的规范 UUID。`group` 白名单为 `raptors`（鹰形目、隼形目、鸮形目、美洲鹫科）及
+  `shorebirds`（鸻形目明确列出的鸻、鹬及同类科，排除鸥、燕鸥、海雀等）。成员使用固定的
+  [eBird v2026](https://www.birds.cornell.edu/clementschecklist/introduction/updateindex/october-2025/2026-citation-checklist-downloads/)
+  `speciesCode` 清单，与本地 `taxonomy_source=ebird` 名录相交。页面显示类群及版本，未知类群
+  请改写为支持的类群或准确物种名。
+- `outing` 是 `{kind: "latest"}` 或 `{kind: "named", title}`。带经历指代时，先用地点与日期
+  条件匹配经历的已保存上下文，再按 C5 的显式批次关系取全部符合物种条件的成员。`latest`
+  只在不晚于参考日的实际出行日期中取最大值，同日多趟必须点选。无可判定的日期或无匹配经历
+  时提示改写。具名经历使用精确标题，可匹配无日期经历。条件回显说明日期、地点筛的是经历。
+- 歧义响应 `{status: "clarification", slot, candidates, continuation}` 一次展示一个槽，按地点、
+  物种、经历顺序处理。候选 `{value, label, detail}` 全由服务端生成，地点 `value` 为规范地名，
+  物种或经历 `value` 为对应 UUID。续查对象 `{question, intent, reference_date, selections}`
+  携带已校验读意图、参考日和已选候选。它无会话状态，客户端点选后按 `slot` 回送，翻页带
+  C1 `cursor`（最长 128 字符）。继续和翻页均零模型调用，服务端重验意图、名称出处、参考日和
+  选择是否属于当前候选。错误或过期的选项、游标返回 400，结构错误返回 422。
+- 成功响应 `{status: "result", conditions, observations, total, continuation}`。`conditions`
+  包含参考日、时区、实际日期、地点及类型、物种/类群标签、经历和计数口径。`observations`
+  复用 `ObservationListResponse`（每页 20 行）。列表的 `total` 为 null，聚合按全部命中计算。
+  通过 C1 扩展条件执行列表与聚合，条件求值、结果和聚合每次共用 PostgreSQL 只读可重复读快照。
+  不增加迁移或持久化数据。无命中返回空页，聚合值为 0。
+- 模型 API 故障、超时或非法模型结构走 B3 的 502 安全错误信封。模型明确返回 `write`、
+  `unsupported`、`clarify` 或关键名称无法解释时返回 400，提示改写或指出 D2。响应和日志
+  不输出原始模型正文或异常。`/dialogue-query` 加入同源导航，沿用 Fieldnotes，展示「我理解为」
+  条件、候选、记录列表及计数。记录链接使用 C2 详情深链。模型或请求失败时保留原问题与可重试
+  的请求。无跨问题对话记忆。
+
 ## 7. 批量处理与权限流程（第 2 步）
 
 1. 文本拆分：将一篇笔记拆成多条草稿，地点、日期等共享上下文下发给每条。
@@ -1204,6 +1266,7 @@ PostgreSQL 与本地媒体存储、确认写入边界及解析使用的 DeepSeek
 
 v3 D3 在同一顶部框架增加「生涯清单」，钻取沿用该页面及 §6.20 的 URL 契约。
 v3 C5 增加「经历」，列表、详情深链与确认入口见 §6.24。
+v3 D1 增加「对话查询」，入口和结果见 §6.25。
 
 ### 8.3 `记一笔`页面
 
@@ -1437,6 +1500,18 @@ S4 的离线自检在零环境变量下运行，针对上传和轮询用例同�
 - `PYTHONPATH=. python scripts/check_v3_c5_outings.py` 使用隔离 PostgreSQL、离线夹具和既有
   loopback Uvicorn/Vite 浏览器验收方式验证 T-08/T-14。迁移自检覆盖 `0005 → 0006 → 0005 → head`。
 
+### D1 对话查询
+
+- 安装开发依赖 `pytest` 后，用 `python -m pytest` 离线验证意图白名单与拒绝分支。
+- `PYTHONPATH=. python scripts/check_v3_d1_dialogue_query.py` 使用固定模型响应、隔离 PostgreSQL
+  与既有 loopback 浏览器方式验证 T-09–T-11、T-15 计种口径、白名单、拒绝写入及故障恢复。
+- 本机验收通过 pytest 20/20、D1 API 35/35、Chromium 五档视口 30/30、传输桩和数据库/媒体
+  一致性各 1/1。既有 Vitest 31/31、API 总验收 47/47、五档浏览器 25/25、v1/v2 离线
+  eval 13/13 与 6/6、类型检查、lint 和构建均通过。
+- 真实 DeepSeek 冒烟独立于回归，最多三次，另行记录。
+- 本机真实 DeepSeek 冒烟记录：环境未配置 `DEEPSEEK_API_KEY`，调用 0 次。Chromium 使用模拟
+  视口和触控，真实设备、Safari 和 Firefox 未覆盖。
+
 ---
 
 ## 10. 唯一权威实施计划
@@ -1445,7 +1520,7 @@ S4 的离线自检在零环境变量下运行，针对上传和轮询用例同�
 本文把需求落实为当前契约；如果二者发生冲突，先按需求修正本文，禁止靠对话临时改号。
 `STATUS.md` 只记录本表的执行结果，README 只提供使用说明，二者都不能另立开发顺序。
 
-第 4 步已标记 `v2.0`，v2 遗留项收尾已经提交。当前只执行 **v3 C5 经历聚合与回看**。
+第 4 步已标记 `v2.0`，v2 遗留项收尾已经提交。当前只执行 **v3 D1 对话查询**。
 
 | 切片 | 状态 / 后续次序 | 只做什么 | 完成与停止条件 |
 | --- | --- | --- | --- |
@@ -1482,6 +1557,7 @@ S4 的离线自检在零环境变量下运行，针对上传和轮询用例同�
 | v3 C3 快速备忘解析 | **本地验收通过，待 Muse 审查** | §6.21，按 S-01 工单实现快速备忘与 v2 确认接线。 | S-01 9/9，整段降级保真，真实 provider 调用 0。隔离库确认、重放、版本锁与 D3 待复核通过。v1/v2 eval 13/13、6/6，C1/C2/D3、API 总验收 47/47、前端 31/31、三档浏览器 15/15 通过。 |
 | v3 C4 memo 整理与确认入库 | **本地等价验收通过，待 Muse 审查** | §6.23，复用 C3 和 v2 预览，确认状态、来源与观测同事务提交，失败项可续办。覆盖 R-03、R-04。 | T-03 API 9/9、T-04 API 12/12，C4 三档浏览器 12/12、既有浏览器 15/15。v1/v2 eval 13/13、6/6，API 总验收 47/47，迁移 36/36，Vitest 31/31，类型检查、lint 和构建通过。真实 provider 调用 0。 |
 | v3 C5 经历聚合与回看 | **本机等价验收通过，待 Muse 审查** | §6.24，显式经历、备忘、确认批次关联及共用读服务回看。覆盖 R-08、R-14。 | T-14 API 10/10、浏览器 6/6，T-08 API 4/4、浏览器 3/3。v1/v2 eval 13/13、6/6，API 47/47，迁移 42/42，旧删除 28/28，Vitest 31/31，类型检查、lint、构建及既有三档浏览器 15/15。真实 provider 调用 0。验收明细见 [C5 接口设计](interfaces/v3-c5-outings.md#本机验收结果)。 |
+| v3 D1 对话查询 | 当前切片 | §6.25，结构化意图、白名单、候选选择和只读执行。覆盖 R-09–R-11。 | T-09–T-11、T-15 计种回归及前端、API、浏览器和 v1/v2 离线基线通过后交 Li review。 |
 
 C2 本机验收通过 `dpkg -x` 解包 PostgreSQL 16.15，以一次性数据目录和仅监听 loopback 的端口
 运行。API 与浏览器使用本地 Uvicorn、Vite、Playwright Chromium、桩与合成数据。B3 另用隔离

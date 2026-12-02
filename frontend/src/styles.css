@@ -703,6 +703,15 @@ input::placeholder {
   content: '';
 }
 
+a.observation-row {
+  color: inherit;
+  text-decoration: none;
+}
+
+a.observation-row:hover .observation-row__main strong {
+  text-decoration: underline;
+}
+
 .observation-row--selected > :first-child {
   margin-inline-start: var(--space-1);
 }
@@ -1434,7 +1443,8 @@ dialog::backdrop {
 
 @media (max-width: 560px) {
   .top-nav {
-    gap: var(--space-3);
+    flex-wrap: wrap;
+    gap: 0 var(--space-3);
   }
 
   .page-heading {
@@ -1541,6 +1551,25 @@ dialog::backdrop {
   .confirm-bar .button--primary {
     width: 100%;
   }
+}
+
+.dialogue-workspace {
+  max-width: 56rem;
+}
+
+.dialogue-section {
+  border-block-start: var(--rule);
+  padding-block-start: var(--space-4);
+}
+
+.dialogue-section textarea {
+  display: block;
+  margin-block-end: var(--space-2);
+}
+
+.dialogue-section .life-list__sightings button {
+  justify-self: start;
+  text-align: start;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -27,6 +27,20 @@ PLACE_ALIASES: dict[str, str] = {
     "登戸": "登户",
 }
 
+# Maintain these exact names alongside the quick-memo aliases. A dialogue alias
+# can refer to more than one place, in which case the user chooses the target.
+DIALOGUE_PLACE_ALIASES: dict[str, tuple[str, ...]] = {
+    "東京": ("东京",),
+    "東京都": ("东京",),
+    "Tama River": ("多摩川",),
+}
+
+DIALOGUE_PLACE_REGIONS: dict[str, tuple[str, ...]] = {
+    "东京": (
+        "葛西临海公园", "三宅岛", "高尾山", "东京港野鸟公园", "明治神宫", "水元公园", "井之头恩赐公园",
+    ),
+}
+
 
 def resolve_place_name(place: str) -> str | None:
     """Resolve a canonical name or a maintained alias for a quick memo."""

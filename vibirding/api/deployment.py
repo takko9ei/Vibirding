@@ -185,6 +185,7 @@ def create_service_app() -> FastAPI:
     @app.api_route("/observations", methods=["GET", "HEAD"], include_in_schema=False)
     @app.api_route("/life-list", methods=["GET", "HEAD"], include_in_schema=False)
     @app.api_route("/outings", methods=["GET", "HEAD"], include_in_schema=False)
+    @app.api_route("/dialogue-query", methods=["GET", "HEAD"], include_in_schema=False)
     def frontend_page() -> FileResponse:
         return FileResponse(index)
 

@@ -1,6 +1,8 @@
 import { createUuid, isRequestId, requestIdHeader } from './requestId.ts'
 import type {
   BatchWriteResult,
+  DialogueRequest,
+  DialogueResponse,
   LifeListResponse,
   LifeListReviewRequest,
   LifeListSpeciesResponse,
@@ -100,6 +102,12 @@ export const apiClient = {
 
   parse(input: ParseRequest): Promise<ParseResult | QuickMemoParseResult | MemoReviewPreview> {
     return request('/api/parse', { method: 'POST', ...jsonBody(input) })
+  },
+
+  queryDialogue(input: DialogueRequest): Promise<DialogueResponse> {
+    return request('/api/dialogue-query', {
+      method: 'POST', signal: AbortSignal.timeout(25_000), ...jsonBody(input),
+    })
   },
 
   createObservations(input: ObservationCreateRequest): Promise<BatchWriteResult> {

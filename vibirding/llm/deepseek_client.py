@@ -46,6 +46,8 @@ class DeepSeekClient:
         model: str | None = None,
         base_url: str | None = None,
         temperature: float | None = None,
+        *,
+        json_mode: bool = False,
     ) -> None:
         # config is read lazily here (not as defaults) so the values can be
         # resolved at call time and the module imports cleanly.
@@ -57,7 +59,9 @@ class DeepSeekClient:
         self.model = model or config.MODEL_NAME
         self.base_url = base_url or config.DEEPSEEK_BASE_URL
         self.temperature = config.TEMPERATURE if temperature is None else temperature
-        self._client = OpenAI(api_key=key, base_url=self.base_url)
+        self._json_mode = json_mode
+        options = {"timeout": 15.0, "max_retries": 0} if json_mode else {}
+        self._client = OpenAI(api_key=key, base_url=self.base_url, **options)
 
     # ── public contract ──────────────────────────────────────────────────────
     def complete(
@@ -75,6 +79,12 @@ class DeepSeekClient:
         }
         if oai_tools:  # omit entirely when there are no tools
             kwargs["tools"] = oai_tools
+        if self._json_mode:
+            kwargs.update(
+                response_format={"type": "json_object"},
+                extra_body={"thinking": {"type": "disabled"}},
+                max_tokens=512,
+            )
 
         try:
             resp = self._client.chat.completions.create(**kwargs)

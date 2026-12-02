@@ -55,6 +55,15 @@ from ..services.batch import (
     MemoReviewContinuationError,
     MemoReviewNotFoundError,
 )
+from ..services.dialogue_query import (
+    DialogueClarification,
+    DialogueFollowup,
+    DialogueModelOutputError,
+    DialogueQueryError,
+    DialogueQueryService,
+    DialogueQuestion,
+    DialogueResult,
+)
 from ..services.life_list import LifeListReviewConflictError, LifeListService, LifeListSpeciesNotFoundError
 from ..services.matching import DryRunMatchingService
 from ..services.media import (
@@ -142,6 +151,7 @@ def create_app(
     writer = BatchWriteService(resolved_session_factory)
     active_batch_service = batch_service or writer
     observation_reader = ObservationReadService(resolved_session_factory)
+    dialogue_query = DialogueQueryService(_WebModel(json_mode=True), observation_reader)
     outing_writer = OutingWriteService(resolved_session_factory)
     observation_editor = ObservationEditService(resolved_session_factory)
     observation_deleter = ObservationDeleteService(resolved_session_factory)
@@ -321,6 +331,22 @@ def create_app(
             raise RequestProblem(404, "找不到已提交的备忘确认批次。") from None
 
     @app.post(
+        "/api/dialogue-query",
+        response_model=DialogueResult | DialogueClarification,
+        responses={400: {"model": ErrorResponse}, 502: {"model": ErrorResponse}},
+    )
+    def query_dialogue(request: DialogueQuestion | DialogueFollowup) -> DialogueResult | DialogueClarification:
+        started = perf_counter()
+        try:
+            return dialogue_query.query(request)
+        except DialogueModelOutputError:
+            raise model_failure(Stage.MODEL_STRUCTURE, started, dialogue=True) from None
+        except ObservationCursorError:
+            raise RequestProblem(400, "分页游标无效，请重新提交原问题。") from None
+        except DialogueQueryError as exc:
+            raise RequestProblem(400, str(exc)) from None
+
+    @app.post(
         "/api/outings", response_model=OutingSummary, status_code=status.HTTP_201_CREATED,
         responses={409: {"model": ErrorResponse}},
     )
@@ -490,34 +516,35 @@ def _build_parse_service(session_factory: SessionFactory, media_paths: MediaPath
     )
 
 
-def _model_call_failure(error: Exception, started: float) -> RequestProblem:
+def _model_call_failure(error: Exception, started: float, *, dialogue: bool = False) -> RequestProblem:
     if isinstance(error, APIResponseValidationError) or isinstance(error.__cause__, APIResponseValidationError):
-        return model_failure(Stage.MODEL_STRUCTURE, started)
-    return model_failure(Stage.MODEL_REQUEST, started)
+        return model_failure(Stage.MODEL_STRUCTURE, started, dialogue=dialogue)
+    return model_failure(Stage.MODEL_REQUEST, started, dialogue=dialogue)
 
 
 class _WebModel:
-    def __init__(self) -> None:
+    def __init__(self, *, json_mode: bool = False) -> None:
         self._client: DeepSeekClient | None = None
         self._lock = Lock()
+        self._json_mode = json_mode
 
     def complete(self, messages: list[dict], tools: list[dict] | None = None) -> ModelResponse:
         with self._lock:
             if self._client is None:
                 started = perf_counter()
                 try:
-                    self._client = DeepSeekClient()
+                    self._client = DeepSeekClient(json_mode=True) if self._json_mode else DeepSeekClient()
                 except Exception:
-                    raise model_failure(Stage.MODEL_INIT, started) from None
+                    raise model_failure(Stage.MODEL_INIT, started, dialogue=self._json_mode) from None
                 log_event(Stage.MODEL_INIT, Outcome.MODEL_OK, started)
             client = self._client
         started = perf_counter()
         try:
             return client.complete(messages, tools=tools)
         except (ValueError, IndexError, AttributeError, TypeError):
-            raise model_failure(Stage.MODEL_STRUCTURE, started) from None
+            raise model_failure(Stage.MODEL_STRUCTURE, started, dialogue=self._json_mode) from None
         except Exception as exc:
-            raise _model_call_failure(exc, started) from None
+            raise _model_call_failure(exc, started, dialogue=self._json_mode) from None
 
 
 class _WebTextSplitter:

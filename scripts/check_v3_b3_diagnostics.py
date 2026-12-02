@@ -314,13 +314,13 @@ def exercise(pg_bin: Path, output: Path, cluster: Path) -> None:
                         "VALUES (:id, 'fixture', 'azwmag1', '灰喜鹊', 'Cyanopica cyanus')"
                     ), {"id": uuid4()})
 
-                home, records, life_list, outings = (client.get(path) for path in (
-                    "/", "/observations", "/life-list", f"/outings?outing_id={uuid4()}",
-                ))
+                pages = [client.get(path) for path in (
+                    "/", "/observations", "/life-list", f"/outings?outing_id={uuid4()}", "/dialogue-query",
+                )]
+                home = pages[0]
                 asset = re.search(r'src="(/assets/[^"]+\.js)"', home.text)
-                check("B1 four pages and production JavaScript are same-origin",
-                      home.status_code == records.status_code == life_list.status_code == outings.status_code == 200
-                      and home.content == records.content == life_list.content == outings.content
+                check("B1 all five pages and production JavaScript are same-origin",
+                      all(page.status_code == 200 and page.content == home.content for page in pages)
                       and asset is not None and client.get(asset[1]).status_code == 200)
                 good = client.post("/api/media", files={"photo": (FILENAME, GOOD_PHOTO, "image/jpeg")})
                 bad = client.post("/api/media", files={"photo": (FILENAME, BAD_PHOTO, "image/jpeg")})

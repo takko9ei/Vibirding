@@ -2,6 +2,51 @@ export type UUID = string
 export type ISODate = string
 export type ISODateTime = string
 
+export type DialogueReadKind = 'list_observations' | 'count_observations' | 'count_species'
+export type DialogueSlot = 'place' | 'species_id' | 'outing_id'
+
+export interface DialogueContinuation {
+  question: string
+  intent: {
+    kind: DialogueReadKind
+    time: { kind: string; date_from?: ISODate; date_to?: ISODate } | null
+    place: string | null
+    species: string | null
+    group: 'raptors' | 'shorebirds' | null
+    outing: { kind: 'latest' } | { kind: 'named'; title: string } | null
+  }
+  reference_date: ISODate
+  selections: Partial<Record<DialogueSlot, string | null>>
+}
+
+export type DialogueRequest = { question: string } | { continuation: DialogueContinuation; cursor?: string }
+
+export interface DialogueConditions {
+  kind: DialogueReadKind
+  timezone: 'Asia/Tokyo'
+  reference_date: ISODate
+  date_from: ISODate | null
+  date_to: ISODate | null
+  place: string | null
+  place_kind: 'place' | 'region' | null
+  species: string | null
+  group_label: string | null
+  outing: OutingSummary | null
+}
+
+export type DialogueResponse = {
+  status: 'result'
+  conditions: DialogueConditions
+  observations: ObservationListResponse
+  total: number | null
+  continuation: DialogueContinuation
+} | {
+  status: 'clarification'
+  slot: DialogueSlot
+  candidates: { value: string; label: string; detail: string | null }[]
+  continuation: DialogueContinuation
+}
+
 export interface MediaUploadResponse {
   media_id: UUID
   hash: string

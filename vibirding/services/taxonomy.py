@@ -188,14 +188,14 @@ class TaxonomyService:
     @staticmethod
     def _clean_entry(entry: SpeciesCatalogEntry) -> SpeciesCatalogEntry:
         reserved = {
-            _normalize_name(entry.canonical_chinese_name),
-            _normalize_name(entry.scientific_name),
+            normalize_name(entry.canonical_chinese_name),
+            normalize_name(entry.scientific_name),
         }
         aliases: list[str] = []
         seen = set(reserved)
         for raw_alias in entry.aliases:
             alias = raw_alias.strip()
-            normalized = _normalize_name(alias)
+            normalized = normalize_name(alias)
             if normalized and normalized not in seen:
                 aliases.append(alias)
                 seen.add(normalized)
@@ -205,17 +205,17 @@ class TaxonomyService:
     def _resolve(
         cls, lookup: SpeciesLookup, records: list[SpeciesRecord]
     ) -> TaxonomyResolution:
-        scientific = _normalize_name(lookup.scientific_name)
+        scientific = normalize_name(lookup.scientific_name)
         if scientific:
             matches = [
                 row
                 for row in records
-                if _normalize_name(row.scientific_name) == scientific
+                if normalize_name(row.scientific_name) == scientific
             ]
             if matches:
                 return cls._resolution_for(matches, "scientific_name", lookup.scientific_name)
 
-        label = _normalize_name(lookup.species_label)
+        label = normalize_name(lookup.species_label)
         if not label:
             return TaxonomyResolution(
                 status="unmapped", warning="未提供可解析的物种名称。"
@@ -224,7 +224,7 @@ class TaxonomyService:
         scientific_matches = [
             row
             for row in records
-            if _normalize_name(row.scientific_name) == label
+            if normalize_name(row.scientific_name) == label
         ]
         if scientific_matches:
             return cls._resolution_for(
@@ -234,7 +234,7 @@ class TaxonomyService:
         canonical_matches = [
             row
             for row in records
-            if _normalize_name(row.canonical_chinese_name) == label
+            if normalize_name(row.canonical_chinese_name) == label
         ]
         if canonical_matches:
             return cls._resolution_for(
@@ -244,7 +244,7 @@ class TaxonomyService:
         alias_matches = [
             row
             for row in records
-            if any(_normalize_name(alias) == label for alias in row.aliases)
+            if any(normalize_name(alias) == label for alias in row.aliases)
         ]
         if alias_matches:
             return cls._resolution_for(alias_matches, "alias", lookup.species_label)
@@ -275,7 +275,7 @@ class TaxonomyService:
         )
 
 
-def _normalize_name(value: str | None) -> str:
+def normalize_name(value: str | None) -> str:
     if not value:
         return ""
     normalized = unicodedata.normalize("NFKC", value)

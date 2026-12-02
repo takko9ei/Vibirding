@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from contextlib import contextmanager, nullcontext
+from typing import Iterator
 from uuid import UUID
 
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from ..db.models import ObservationRow, PhotoRow, SessionRow
 from ..db.repository import (
@@ -25,7 +28,7 @@ from ..schemas import (
     ObservationUpdateRequest,
 )
 from .media import media_url
-from .observation_query import ObservationCursor, ObservationListQuery, observation_date_issue
+from .observation_query import ObservationCursor, ObservationFilters, ObservationListQuery, observation_date_issue
 from .outings import (
     OutingDetail,
     OutingListResponse,
@@ -56,12 +59,21 @@ class ObservationReadService:
     def __init__(self, session_factory: SessionFactory) -> None:
         self._session_factory = session_factory
 
+    @contextmanager
+    def read_snapshot(self) -> Iterator[Session]:
+        with self._session_factory() as session:
+            session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+            yield session
+
     def list_observations(
         self,
         query: ObservationListQuery,
+        *,
+        session: Session | None = None,
     ) -> ObservationListResponse:
-        with self._session_factory() as session:
-            rows = ObservationRepository(session).list_recent(
+        context = self._session_factory() if session is None else nullcontext(session)
+        with context as db:
+            rows = ObservationRepository(db).list_recent(
                 query.filters,
                 limit=query.page.limit + 1,
                 before_sequence_no=query.cursor.sequence_no if query.cursor else None,
@@ -72,15 +84,13 @@ class ObservationReadService:
                 ObservationCursor(rows[-1].sequence_no, query.filters.digest()).encode()
                 if has_more else None
             )
-            photos = PhotoRepository(session).list_for_observations(
-                [row.id for row in rows]
-            )
+            photos = PhotoRepository(db).list_for_observations([row.id for row in rows])
             photos_by_observation = self._group_photos(photos)
-            items = [
-                self._to_summary(row, photos_by_observation.get(row.id, []))
-                for row in rows
-            ]
+            items = [self._to_summary(row, photos_by_observation.get(row.id, [])) for row in rows]
         return ObservationListResponse(items=items, next_cursor=next_cursor, has_more=has_more)
+
+    def count_observations(self, filters: ObservationFilters, *, distinct_species: bool, session: Session) -> int:
+        return ObservationRepository(session).count_matches(filters, distinct_species=distinct_species)
 
     def list_outings(self) -> OutingListResponse:
         with self._session_factory() as session:
@@ -89,9 +99,7 @@ class ObservationReadService:
             ])
 
     def get_outing(self, outing_id: UUID) -> OutingDetail:
-        with self._session_factory() as session:
-            # Membership, current observations and photos must describe the same point in time.
-            session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+        with self.read_snapshot() as session:
             outing = OutingRepository(session).get_by_id(outing_id)
             if outing is None:
                 raise OutingNotFoundError

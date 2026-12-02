@@ -359,9 +359,10 @@ def project_help(page, base, mobile, issues):
     brand = page.get_by_role("link", name="Vibirding 首页")
     expect(brand.locator("svg path").first).to_be_attached()
     nav = page.get_by_role("navigation", name="主导航")
-    expect(nav.get_by_role("link")).to_have_count(4)
+    expect(nav.get_by_role("link")).to_have_count(5)
     expect(nav.get_by_role("link", name="生涯清单")).to_have_attribute("href", "/life-list")
     expect(nav.get_by_role("link", name="经历")).to_have_attribute("href", "/outings")
+    expect(nav.get_by_role("link", name="对话查询")).to_have_attribute("href", "/dialogue-query")
     help_button = button(page, "帮助")
     layout(page, "顶部品牌和导航", brand, *nav.get_by_role("link").all(), help_button)
     help_button.press("Enter")
@@ -400,7 +401,8 @@ def capture(page, base, factory, photos, requests, issues):
     focus(navigation)
     for control in (
         nav.get_by_role("link", name="观察记录"), nav.get_by_role("link", name="生涯清单"),
-        nav.get_by_role("link", name="经历"), button(page, "帮助"), note, insert,
+        nav.get_by_role("link", name="经历"), nav.get_by_role("link", name="对话查询"),
+        button(page, "帮助"), note, insert,
     ):
         page.keyboard.press("Tab")
         focus(control)
@@ -712,7 +714,7 @@ def run_width(browser, width, global_schemas):
 
                     page.on("request", remember)
                     project_help(page, base, mobile, issues)
-                    print(f"[PASS] {width}px 鸟形品牌、四页导航、帮助内容及弹层焦点")
+                    print(f"[PASS] {width}px 鸟形品牌、五页导航、帮助内容及弹层焦点")
                     capture(page, base, factory, photos, requests, issues)
                     print(f"[PASS] {width}px 记一笔：键盘焦点、布局、输入与只读查询、确认重试及部分成功")
                     manage(page, base, factory, photos, requests, mobile, issues)
