@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from hashlib import sha256
 
@@ -82,7 +83,7 @@ class BatchWriteService:
         self._id_factory = id_factory
         self._now = now or (lambda: datetime.now(timezone.utc))
 
-    def confirm(self, batch: ConfirmedBatch) -> BatchWriteResult:
+    def confirm(self, batch: ConfirmedBatch, *, session: Session | None = None) -> BatchWriteResult:
         self._validate_confirmation(batch)
 
         confirmation_hash = None
@@ -90,8 +91,8 @@ class BatchWriteService:
             payload = batch.model_dump(mode="json", exclude={"client_token"})
             confirmation_hash = self._hash(payload)
 
-        with self._session_factory.begin() as session:
-            session_repository = SessionRepository(session)
+        with self._session_factory.begin() if session is None else nullcontext(session) as db:
+            session_repository = SessionRepository(db)
             session_row, new_session = self._claim_session(
                 session_repository,
                 raw_text=batch.raw_text,
@@ -102,14 +103,14 @@ class BatchWriteService:
             if not new_session:
                 return BatchWriteResult.model_validate(session_row.confirmation_result)
 
-            photo_repository = PhotoRepository(session)
+            photo_repository = PhotoRepository(db)
             photos_by_id = photo_repository.lock_many(batch.media_ids)
             self._validate_media(batch.media_ids, photos_by_id)
             photo_repository.assign_session(
                 [photos_by_id[photo_id] for photo_id in batch.media_ids],
                 session_row.id,
             )
-            result = self._write_drafts(session, batch, session_row.id, photos_by_id)
+            result = self._write_drafts(db, batch, session_row.id, photos_by_id)
             session_repository.finish(session_row, self._status(result), result)
             return result
 

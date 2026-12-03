@@ -33,7 +33,7 @@ from sqlalchemy import select as select_rows
 from backup import DUMP, MANIFEST, TABLES, crypt_file
 from check_v2_frontend_acceptance import jpeg, serve
 from vibirding.api.app import create_app
-from vibirding.db.models import ObservationRow, OutingRow, PhotoRow, SessionRow, SpeciesRow
+from vibirding.db.models import DialogueWriteAuditRow, ObservationRow, OutingRow, PhotoRow, SessionRow, SpeciesRow
 from vibirding.db.repository import OutingRepository
 from vibirding.db.repository import PhotoRepository
 from vibirding.db.session import build_engine, build_session_factory
@@ -164,6 +164,10 @@ def seed(factory, original, legacy_only):
                            count=2, source="user", version=2),
             ObservationRow(id=standalone_id, timestamp=moment, species="旧记录", raw_note=NO_SESSION_NOTE,
                            source="user"),
+            DialogueWriteAuditRow(
+                id=uuid4(), executed_at=moment, intent="update_observation", target_id=linked_id,
+                summary={"before": {"count": 1}, "after": {"count": 2}, "summary": {"species_label": "灰喜鹊"}},
+            ),
         ])
     app = create_app(session_factory=factory, media_dir=original)
     photos = {}
@@ -378,9 +382,10 @@ def exercise(root, source, target, guard, rollback, browser):
         with tarfile.open(tar_path, "r:") as archive:
             manifest = json.load(archive.extractfile(MANIFEST))
             members = set(archive.getnames())
-        check("清单版本为 1 / 0006，导出含 4 张原件和经历关联，排除孤儿文件", (
-            manifest["format_version"] == 1 and manifest["schema_version"] == "0006"
+        check("清单版本为 1 / 0007，导出含 4 张原件、经历关联和审计，排除孤儿文件", (
+            manifest["format_version"] == 1 and manifest["schema_version"] == "0007"
             and manifest["table_counts"]["outings"] == manifest["table_counts"]["outing_memos"] == 1
+            and manifest["table_counts"]["dialogue_write_audit"] == 1
             and len(manifest["photos"]) == 4 and concurrent.content_hash in manifest["photos"]
             and members == {DUMP, MANIFEST, *(f"media/{digest}.jpg" for digest in manifest["photos"])}
         ))
@@ -511,8 +516,8 @@ def main():
             "vibirding.api.app.DeepSeekClient", side_effect=AssertionError("Unexpected provider"),
         ):
             exercise(root, source, target, guard, rollback, browser)
-    assert len(CHECKS) == 34
-    print(f"T-20: {len(CHECKS)}/34 passed")
+    assert len(CHECKS) == 35
+    print(f"T-20: {len(CHECKS)}/35 passed")
 
 
 if __name__ == "__main__":

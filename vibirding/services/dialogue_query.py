@@ -7,7 +7,7 @@ from calendar import monthrange
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Annotated, Literal, Protocol
+from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -22,6 +22,9 @@ from .observations import ObservationReadService
 from .outings import OutingSummary
 from .taxonomy import normalize_name
 
+if TYPE_CHECKING:
+    from .dialogue_write import DialogueWriteService, WriteClarification, WritePreview
+
 TIMEZONE = "Asia/Tokyo"
 _GROUPS = json.loads(Path(__file__).with_name("dialogue_groups.json").read_text(encoding="utf-8"))
 _GROUP_LABELS = {"raptors": "猛禽", "shorebirds": "鸻鹬类"}
@@ -29,6 +32,7 @@ _GROUP_LABELS = {"raptors": "猛禽", "shorebirds": "鸻鹬类"}
 ReadKind = Literal["list_observations", "count_observations", "count_species"]
 Group = Literal["raptors", "shorebirds"]
 Slot = Literal["place", "species_id", "outing_id"]
+SelectionSlot = Literal[Slot, "observation_id", "change_place", "change_species_id"]
 
 
 def _plain_text(value: str) -> str:
@@ -107,9 +111,9 @@ class RejectedIntent(_StrictModel):
 _INTENT = TypeAdapter(Annotated[ReadIntent | RejectedIntent, Field(discriminator="kind")])
 
 _PROMPT = """你把用户的观鸟记录问题转换成一个严格 JSON 对象。仅输出 JSON，不回答问题，不输出 SQL、ID、工具调用、结果或解释。
-kind 仅可为 list_observations（哪些鸟、何时何地、明细）、count_observations（几条记录）、count_species（几种鸟）、
-clarify（关键条件不明）、unsupported（闲聊、非观鸟记录查询或有当前格式无法表示的条件）、write（新增、删除、纠正、更新或改派，包括同时要求查询）。
-后三种只输出 kind。读意图的可选字段为 time、place、species、group、outing。没有的省略。不要忽略用户给出的限制。
+读意图 kind 为 list_observations（哪些鸟、何时何地、明细）、count_observations（几条记录）、count_species（几种鸟）。
+也可使用 clarify（关键条件不明）和 unsupported（闲聊、非观鸟记录或当前格式无法表示），只输出 kind，除非后文允许指定待补充字段。
+读意图的可选字段为 time、place、species、group、outing。没有的省略。不要忽略用户给出的限制。
 place、species、具名经历的 title 必须逐字取自问题，保留别名和原拼写。不要自行拆地点、推断名称或去掉限定词。
 species 和 group 只能出现其中一个。group 仅 raptors（猛禽）或 shorebirds（鸻鹬类）。
 outing 为 {"kind":"latest"}（上次出行）或 {"kind":"named","title":"用户写出的经历标题"}。
@@ -120,7 +124,7 @@ time 为 {"kind":"absolute","date_from":"YYYY-MM-DD","date_to":"YYYY-MM-DD"}（�
 「我一共记录过几种鸻鹬类」→ {"kind":"count_species","group":"shorebirds"}。
 「上次去登戸看到什么」→ {"kind":"list_observations","place":"登戸","outing":{"kind":"latest"}}。
 「去年秋天在东京见过什么鸟」→ {"kind":"list_observations","place":"东京","time":{"kind":"last_autumn"}}。
-「删掉那条」→ {"kind":"write"}。"""
+「删掉那条」→ {"kind":"clarify"}。"""
 
 
 class DialogueSelections(_StrictModel):
@@ -187,8 +191,12 @@ class DialogueModelOutputError(ValueError):
     """The provider did not return a valid intent."""
 
 
+class DialogueOutingNotFoundError(DialogueQueryError):
+    """The outing selector did not match any existing outing."""
+
+
 class _NeedsSelection(Exception):
-    def __init__(self, slot: Slot, candidates: list[DialogueCandidate]) -> None:
+    def __init__(self, slot: SelectionSlot, candidates: list[DialogueCandidate]) -> None:
         self.slot = slot
         self.candidates = candidates
 
@@ -206,20 +214,30 @@ def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
-def _read_intent(response: ModelResponse) -> ReadIntent:
+def _intent_data(response: ModelResponse) -> object:
     try:
         if response.tool_calls or response.stop_reason != "end_turn" or not response.text or len(response.text) > 8192:
             raise ValueError
-        data = json.loads(response.text, object_pairs_hook=_no_duplicate_keys)
-        intent = _INTENT.validate_python(data)
+        return json.loads(response.text, object_pairs_hook=_no_duplicate_keys)
     except (ValueError, RecursionError) as error:
+        raise DialogueModelOutputError from error
+
+
+def _read_intent(response: ModelResponse) -> ReadIntent:
+    return _validate_read_intent(_intent_data(response))
+
+
+def _validate_read_intent(data: object) -> ReadIntent:
+    try:
+        intent = _INTENT.validate_python(data)
+    except ValueError as error:
         raise DialogueModelOutputError from error
     if isinstance(intent, ReadIntent):
         return intent
     raise DialogueQueryError({
         "clarify": "请补充查询的日期、地点、物种或经历条件，再试一次。",
-        "unsupported": "这里只支持查询观鸟记录。请改问看到了什么、在哪里看到，或统计记录和物种数。",
-        "write": "对话查询是只读的。新增、修改或删除记录属于 D2 对话修改。",
+        "unsupported": "这里只支持观鸟记录相关的请求。请改为一次查询或一次明确的单条记录操作。",
+        "write": "请说明要新增、修改或删除哪一条观测或经历，以及要填写的字段。",
     }[intent.kind])
 
 
@@ -249,7 +267,7 @@ def _date_bounds(time: AbsoluteTime | RelativeTime | None, anchor: date) -> tupl
     return day, day
 
 
-def _pick(slot: Slot, candidates: list[DialogueCandidate], selected: str | UUID | None) -> str:
+def _pick(slot: SelectionSlot, candidates: list[DialogueCandidate], selected: str | UUID | None) -> str:
     if selected is not None:
         if any(item.value == str(selected) for item in candidates):
             return str(selected)
@@ -266,7 +284,7 @@ class _Place:
     values: tuple[str, ...]
 
 
-def _resolve_place(name: str, selected: str | None, places: set[str]) -> _Place:
+def _resolve_place(name: str, selected: str | None, places: set[str], *, for_change: bool = False) -> _Place:
     aliases: dict[str, set[str]] = {}
     for alias, target in locations.PLACE_ALIASES.items():
         aliases.setdefault(normalize_name(alias), set()).add(target)
@@ -285,8 +303,10 @@ def _resolve_place(name: str, selected: str | None, places: set[str]) -> _Place:
         if stored:
             candidates.add(stored[0].strip())
     if not candidates and selected is None:
+        if for_change:
+            return _Place(name, "place", ())
         raise DialogueQueryError("找不到这个地点，请用记录中的地名或已维护的别名重试。")
-    chosen = _pick("place", [
+    chosen = _pick("change_place" if for_change else "place", [
         DialogueCandidate(value=place, label=place, detail="地区" if place in regions else "地点")
         for place in sorted(candidates)
     ], selected)
@@ -318,7 +338,7 @@ def _resolve_outing(
         matches = [item for item in matches if normalize_name(item.title) == title]
 
     if not matches and selected is None:
-        raise DialogueQueryError("找不到符合条件且可判定的经历，请确认经历名称、日期或地点。")
+        raise DialogueOutingNotFoundError("找不到符合条件且可判定的经历，请确认经历名称、日期或地点。")
     options = sorted(matches, key=lambda item: (item.obs_date or date.min, item.title, item.place or "", item.outing_id))
     chosen = _pick("outing_id", [
         DialogueCandidate(
@@ -331,7 +351,7 @@ def _resolve_outing(
 
 
 def _resolve_species(
-    session: Session, name: str | None, group: Group | None, selected: UUID | None,
+    session: Session, name: str | None, group: Group | None, selected: UUID | str | None, *, for_change: bool = False,
 ) -> tuple[str | None, tuple[UUID, ...] | None]:
     if name is None and group is None:
         return None, None
@@ -346,8 +366,9 @@ def _resolve_species(
                                       for label in (row.canonical_chinese_name, row.scientific_name, *row.aliases))
     ), key=lambda row: (row.canonical_chinese_name, row.scientific_name or "", row.id))
     if not matches and selected is None:
-        raise DialogueQueryError("名录找不到这个物种，请用准确的物种名或已登记的别名重试。")
-    chosen = _pick("species_id", [
+        field = "要写入的物种" if for_change else "这个物种"
+        raise DialogueQueryError(f"名录找不到{field}，请用准确的物种名或已登记的别名重试。")
+    chosen = _pick("change_species_id" if for_change else "species_id", [
         DialogueCandidate(value=str(row.id), label=row.canonical_chinese_name, detail=row.scientific_name)
         for row in matches
     ], selected)
@@ -356,22 +377,31 @@ def _resolve_species(
 
 
 class DialogueQueryService:
-    def __init__(self, model: _Model, reader: ObservationReadService) -> None:
+    def __init__(
+        self, model: _Model, reader: ObservationReadService, writer: DialogueWriteService | None = None,
+    ) -> None:
         self._model = model
         self._reader = reader
+        self._writer = writer
 
     @staticmethod
     def reference_date() -> date:
         return datetime.now(ZoneInfo(TIMEZONE)).date()
 
-    def query(self, request: DialogueQuestion | DialogueFollowup) -> DialogueResult | DialogueClarification:
+    def query(
+        self, request: DialogueQuestion | DialogueFollowup,
+    ) -> DialogueResult | DialogueClarification | WritePreview | WriteClarification:
         today = self.reference_date()
         cursor = None
         if isinstance(request, DialogueQuestion):
-            intent = _read_intent(self._model.complete([
-                {"role": "system", "content": _PROMPT},
+            prompt = _PROMPT if self._writer is None else self._writer.prompt
+            data = _intent_data(self._model.complete([
+                {"role": "system", "content": prompt},
                 {"role": "user", "content": request.question},
             ]))
+            if self._writer is not None and self._writer.handles(data):
+                return self._writer.prepare(data, request.question, today)
+            intent = _validate_read_intent(data)
             continuation = DialogueContinuation(
                 question=request.question, intent=intent, reference_date=today, selections=DialogueSelections(),
             )

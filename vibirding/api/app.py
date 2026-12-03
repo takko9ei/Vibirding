@@ -64,6 +64,18 @@ from ..services.dialogue_query import (
     DialogueQuestion,
     DialogueResult,
 )
+from ..services.dialogue_write import (
+    DialogueWriteError,
+    DialogueWriteModelError,
+    DialogueWriteService,
+    WriteCancelled,
+    WriteClarification,
+    WriteConfirmation,
+    WriteConfirmed,
+    WritePreview,
+    WriteSelection,
+    WriteToken,
+)
 from ..services.life_list import LifeListReviewConflictError, LifeListService, LifeListSpeciesNotFoundError
 from ..services.matching import DryRunMatchingService
 from ..services.media import (
@@ -151,10 +163,13 @@ def create_app(
     writer = BatchWriteService(resolved_session_factory)
     active_batch_service = batch_service or writer
     observation_reader = ObservationReadService(resolved_session_factory)
-    dialogue_query = DialogueQueryService(_WebModel(json_mode=True), observation_reader)
     outing_writer = OutingWriteService(resolved_session_factory)
     observation_editor = ObservationEditService(resolved_session_factory)
     observation_deleter = ObservationDeleteService(resolved_session_factory)
+    dialogue_write = DialogueWriteService(
+        resolved_session_factory, observation_reader, writer, outing_writer, observation_deleter,
+    )
+    dialogue_query = DialogueQueryService(_WebModel(json_mode=True), observation_reader, dialogue_write)
     life_list = LifeListService(resolved_session_factory)
     taxonomy = TaxonomyService(resolved_session_factory)
     memo_parser = QuickMemoParser(_WebModel(), taxonomy)
@@ -332,19 +347,48 @@ def create_app(
 
     @app.post(
         "/api/dialogue-query",
-        response_model=DialogueResult | DialogueClarification,
-        responses={400: {"model": ErrorResponse}, 502: {"model": ErrorResponse}},
+        response_model=DialogueResult | DialogueClarification | WriteClarification | WritePreview,
+        responses={code: {"model": ErrorResponse} for code in (400, 404, 409, 502)},
     )
-    def query_dialogue(request: DialogueQuestion | DialogueFollowup) -> DialogueResult | DialogueClarification:
+    def query_dialogue(
+        request: DialogueQuestion | DialogueFollowup | WriteSelection,
+    ) -> DialogueResult | DialogueClarification | WriteClarification | WritePreview:
         started = perf_counter()
         try:
+            if isinstance(request, WriteSelection):
+                return dialogue_write.select(request)
             return dialogue_query.query(request)
+        except DialogueWriteModelError as exc:
+            problem = model_failure(Stage.MODEL_STRUCTURE, started, dialogue=True)
+            raise RequestProblem(502, f"{problem.detail}{exc.field_hint}", problem.outcome) from None
         except DialogueModelOutputError:
             raise model_failure(Stage.MODEL_STRUCTURE, started, dialogue=True) from None
         except ObservationCursorError:
             raise RequestProblem(400, "分页游标无效，请重新提交原问题。") from None
+        except DialogueWriteError as exc:
+            raise RequestProblem(exc.status_code, str(exc)) from None
         except DialogueQueryError as exc:
             raise RequestProblem(400, str(exc)) from None
+
+    @app.post(
+        "/api/dialogue-query/confirm", response_model=WriteConfirmed,
+        responses={code: {"model": ErrorResponse} for code in (400, 404, 409)},
+    )
+    def confirm_dialogue_write(request: WriteConfirmation) -> WriteConfirmed:
+        try:
+            return dialogue_write.confirm(request)
+        except DialogueWriteError as exc:
+            raise RequestProblem(exc.status_code, str(exc)) from None
+
+    @app.post(
+        "/api/dialogue-query/cancel", response_model=WriteCancelled,
+        responses={409: {"model": ErrorResponse}},
+    )
+    def cancel_dialogue_write(request: WriteToken) -> WriteCancelled:
+        try:
+            return dialogue_write.cancel(request.preview_token)
+        except DialogueWriteError as exc:
+            raise RequestProblem(exc.status_code, str(exc)) from None
 
     @app.post(
         "/api/outings", response_model=OutingSummary, status_code=status.HTTP_201_CREATED,

@@ -3,6 +3,7 @@ import type {
   BatchWriteResult,
   DialogueRequest,
   DialogueResponse,
+  DialogueWriteConfirmed,
   LifeListResponse,
   LifeListReviewRequest,
   LifeListSpeciesResponse,
@@ -107,6 +108,19 @@ export const apiClient = {
   queryDialogue(input: DialogueRequest): Promise<DialogueResponse> {
     return request('/api/dialogue-query', {
       method: 'POST', signal: AbortSignal.timeout(25_000), ...jsonBody(input),
+    })
+  },
+
+  confirmDialogueWrite(previewToken: string): Promise<DialogueWriteConfirmed> {
+    return request('/api/dialogue-query/confirm', {
+      method: 'POST', signal: AbortSignal.timeout(25_000),
+      ...jsonBody({ preview_token: previewToken, confirmed: true }),
+    })
+  },
+
+  cancelDialogueWrite(previewToken: string): Promise<{ status: 'cancelled' }> {
+    return request('/api/dialogue-query/cancel', {
+      method: 'POST', signal: AbortSignal.timeout(25_000), ...jsonBody({ preview_token: previewToken }),
     })
   },
 

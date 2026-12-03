@@ -305,6 +305,8 @@ with TemporaryDirectory(prefix="vibirding-api-acceptance-") as temp_dir:
                     ("/api/outings", "post"),
                     ("/api/outings/{outing_id}", "get"),
                     ("/api/dialogue-query", "post"),
+                    ("/api/dialogue-query/confirm", "post"),
+                    ("/api/dialogue-query/cancel", "post"),
                 }
                 actual_operations = {
                     (path, method)
@@ -312,7 +314,7 @@ with TemporaryDirectory(prefix="vibirding-api-acceptance-") as temp_dir:
                     for method in path_item
                     if method in {"get", "post", "patch", "delete"}
                 }
-                check("OpenAPI 登记 v2、D3、C4、C5 和 D1 的十七个方法/路径",
+                check("OpenAPI 登记 v2、D3、C4、C5、D1 和 D2 的十九个方法/路径",
                       actual_operations == expected_operations, str(actual_operations))
                 expected_schemas = {
                     "MediaUploadResponse",
@@ -335,6 +337,13 @@ with TemporaryDirectory(prefix="vibirding-api-acceptance-") as temp_dir:
                     "DialogueFollowup",
                     "DialogueResult",
                     "DialogueClarification",
+                    "WriteSelection",
+                    "WriteClarification",
+                    "WritePreview",
+                    "WriteToken",
+                    "WriteConfirmation",
+                    "WriteConfirmed",
+                    "WriteCancelled",
                     "SpeciesSearchResponse",
                 }
                 actual_schemas = set(openapi["components"]["schemas"])

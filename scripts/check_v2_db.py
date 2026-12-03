@@ -151,7 +151,7 @@ def main() -> int:
                 "JOIN sessions ON observations.session_id = sessions.id WHERE observations.id = :id"
             ), {"id": fixture_id}).one()
 
-        check("migration 到达 0006 head", revision == "0006", str(revision))
+        check("migration 到达 0007 head", revision == "0007", str(revision))
         check("旧观测从版本 1 开始且旧批次令牌为空", version == 1 and token is None)
         check("创建 observations 表", "observations" in tables, str(tables))
         check("创建 species 表", "species" in tables, str(tables))
@@ -266,6 +266,24 @@ def main() -> int:
             connection.execute(text("INSERT INTO outing_memos (id, outing_id) VALUES (:id, :id)"),
                                {"id": fixture_id})
             connection.execute(text("UPDATE sessions SET outing_memo_id = :id WHERE id = :id"), {"id": fixture_id})
+            connection.execute(text(
+                "INSERT INTO dialogue_write_audit VALUES (:id, now(), 'create_outing', :id, '{}'::jsonb)"
+            ), {"id": fixture_id})
+        check("0007 审计列与 ORM 一致并约束动作枚举", (
+            {column["name"] for column in inspector.get_columns("dialogue_write_audit")}
+            == set(Base.metadata.tables["dialogue_write_audit"].columns.keys())
+            and any(item["name"] == "ck_dialogue_write_audit_intent"
+                    for item in inspector.get_check_constraints("dialogue_write_audit"))
+        ))
+        command.downgrade(alembic_config, "0006")
+        with test_engine.connect() as connection:
+            check("0007 降回 0006 只移除审计，保留经历和备忘归属",
+                  not inspect(connection).has_table("dialogue_write_audit")
+                  and connection.scalar(text("SELECT count(*) FROM outing_memos")) == 1
+                  and legacy_snapshot(test_engine) == original)
+        command.upgrade(alembic_config, "head")
+        with test_engine.connect() as connection:
+            check("0007 再升级创建空审计表", connection.scalar(text("SELECT count(*) FROM dialogue_write_audit")) == 0)
         command.downgrade(alembic_config, "0005")
         inspector = inspect(test_engine)
         with test_engine.connect() as connection:
@@ -321,7 +339,8 @@ def main() -> int:
         command.downgrade(alembic_config, "base")
         inspector = inspect(test_engine)
         remaining = set(inspector.get_table_names())
-        check("downgrade 删除全部业务表", not {"observations", "species", "sessions", "photos", *OUTING_COLUMNS} & remaining,
+        check("downgrade 删除全部业务表",
+              not {"observations", "species", "sessions", "photos", "dialogue_write_audit", *OUTING_COLUMNS} & remaining,
               str(remaining))
         command.upgrade(alembic_config, "head")
         with test_engine.connect() as connection:
@@ -329,9 +348,10 @@ def main() -> int:
             empty = connection.execute(text(
                 "SELECT (SELECT count(*) FROM observations) + (SELECT count(*) FROM sessions) "
                 "+ (SELECT count(*) FROM photos) + (SELECT count(*) FROM species) "
-                "+ (SELECT count(*) FROM outings) + (SELECT count(*) FROM outing_memos)"
+                "+ (SELECT count(*) FROM outings) + (SELECT count(*) FROM outing_memos) "
+                "+ (SELECT count(*) FROM dialogue_write_audit)"
             )).scalar_one()
-        check("空 schema 从 base 直接升级到 0006", revision == "0006" and empty == 0)
+        check("空 schema 从 base 直接升级到 0007", revision == "0007" and empty == 0)
         test_engine.dispose()
     finally:
         if old_url is None:
