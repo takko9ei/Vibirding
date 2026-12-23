@@ -23,3 +23,15 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Syntax gate only: scripts/check_*.py need a database and
+      # requirements.txt is range-pinned, so importing/running the
+      # backend suite in CI is a separate step.
+      - run: python -m compileall -q vibirding scripts migrations evals
