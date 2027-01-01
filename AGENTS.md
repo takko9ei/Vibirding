@@ -4,7 +4,7 @@
 
 一个个人级"观鸟速记" agent（Python）。
 v1 真实代码现状见 @docs/SNAPSHOT-v1.md；v2 需求与已拍板决策见
-@docs/V2-REQUIREMENTS.md；完整的当前架构、目录、数据结构与契约以
+@docs/v2-requirements.md；完整的当前架构、目录、数据结构与契约以
 @docs/architecture.md 为唯一事实来源。
 
 ## IMPORTANT 必须遵守
